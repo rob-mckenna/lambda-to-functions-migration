@@ -1,0 +1,709 @@
+# SQUAD_BOOTSTRAP.md — AWS Lambda to Azure Functions Migration Lab
+
+> **Read this file completely before proposing a plan.** It is the product requirements document (PRD) and
+> the source of truth for scope, guardrails, team, milestones and acceptance criteria. Record any deviation
+> in `.squad/decisions.md`, with a rationale, **before** acting on it. If a prompt conflicts with this file,
+> this file wins until the human product owner changes it.
+
+---
+
+## 0. At a glance
+
+| | |
+|---|---|
+| **Repository** | `lambda-to-functions-migration` |
+| **Display title** | AWS Lambda to Azure Functions Migration Lab (README title and repo description). Repo topics: `aws-lambda`, `azure-functions` |
+| **Product** | A reusable, customer-agnostic hands-on lab and guided migration toolkit |
+| **Participants learn to** | Migrate AWS Lambda workloads (Node.js and Java; S3, SQS, SNS, DynamoDB, EventBridge, Secrets Manager; VPC-attached) to Azure Functions on the Flex Consumption plan, with managed identity and private networking |
+| **Migration engine** | GitHub Copilot with the Azure Skills plugin: `azure-cloud-migrate` (assess, then migrate) → `azure-prepare` → `azure-validate` → `azure-deploy`, following the Microsoft Learn guide *Migrate AWS Lambda workloads to Azure Functions* |
+| **What the lab adds around the engine** | A realistic source estate, decision checkpoints (D1–D12), a coach agent, a team standards skill, a private sandbox landing zone, parity tests, progress checks and a playbook for scaling to a 50+ function estate |
+| **Format** | 30 min pre-work + three sessions (8 h 15 min) + an optional bring-your-own-Lambda session |
+| **Data** | Synthetic only. Fictional company **Contoso**, workflow **Batch Exchange** (prefix `bx`) |
+
+**Primary sources** (verify before relying on them; they change):
+
+- Microsoft Learn — Migrate AWS Lambda workloads to Azure Functions:
+  https://learn.microsoft.com/en-us/azure/azure-functions/migration/migrate-aws-lambda-to-azure-functions
+- Azure Skills plugin: https://github.com/microsoft/azure-skills (`skills/azure-cloud-migrate`, `skills/azure-prepare`)
+- Flex Consumption plan: https://learn.microsoft.com/en-us/azure/azure-functions/flex-consumption-plan
+- Azure Functions networking options: https://learn.microsoft.com/en-us/azure/azure-functions/functions-networking-options
+- Squad documentation: https://github.github.com/squad/
+
+---
+
+## 1. Mission
+
+Take an application or platform team from *"we have dozens of Lambdas and must move them"* to *"we migrated a
+representative slice into a private, keyless Azure Functions environment, we know which decisions we made and
+why, and we have a repeatable, Copilot-driven way to migrate the rest."*
+
+Outcomes:
+
+1. **Skill-driven migration, not hand-porting.** Participants run the official Azure Skills workflow against the
+   source estate. The lab wraps the skill with standards, decision checkpoints and validation; it never replaces
+   the skill with custom migration scripts.
+2. **Explicit, recorded decisions.** At every fork (hosting, grouping, messaging, events, data, identity,
+   invocation, IaC and deployment, runtimes, network, observability) participants read a decision card, choose
+   and record an architecture decision record (ADR). The coach agent challenges choices that break the target
+   constraints.
+3. **Enterprise-realistic conditions.** Private networking, managed identity, least-privilege RBAC, no secrets
+   for Azure-to-Azure access, restricted package feeds, a platform-owned landing zone and delegated (not
+   unlimited) role-assignment rights — the conditions under which real migrations stall.
+4. **A path to the whole estate.** Inventory, complexity scoring, wave planning, "golden function" exemplars and
+   Copilot cloud agent issue forms that turn one lab into a migration factory.
+
+Lab principle (from the Learn guide): **migrate like-for-like first, optimize later.**
+
+**The guided migration tool** is four parts working together:
+
+| Part | What it does |
+|---|---|
+| `migration-coach` custom agent | Interactive guide in Copilot CLI and VS Code: where the participant is, what to run next, and the decision questions |
+| `labcheck` CLI | Progress, next step, pending decisions and automated verification for each module |
+| Decision cards + ADR kit | Options, trade-offs and the reference starting position for each decision |
+| `functions-migration-standards` skill | The organization's rules that Copilot applies while migrating (identity, messaging, data, network, observability, tests) |
+
+**Audience:** developers, platform engineers and security reviewers who own an estate of tens of Lambdas —
+typically mostly Node.js with some Java, mostly simple, using S3, SQS, SNS and DynamoDB, VPC-attached, deployed
+with Terraform and GitHub Actions, with a central platform team that owns the Azure landing zone.
+
+---
+
+## 2. Non-negotiables (guardrails)
+
+1. **Customer-agnostic.** No customer, partner, project or people names; no internal system names, URLs, tenant
+   or subscription IDs, ticket numbers or screenshots from a real environment — in code, docs, commits, issues,
+   branch names, decisions or test data. The product owner keeps a private denylist in the `LAB_DENYLIST`
+   GitHub Actions secret; `scripts/check-agnostic` runs in CI and fails on any denylist hit and on generic
+   patterns (email addresses, GUIDs outside documented placeholders, `*.sharepoint.com`, internal host names).
+   Never write a denylist term into the repo, not even in a test. Customer-specific work (Module 8, real
+   inventories, real ADRs) happens in the customer's own fork or repository, never upstream.
+2. **Public sources only.** Cite Microsoft Learn, GitHub Docs, AWS documentation and public repositories. No
+   internal-only material.
+3. **Synthetic data only.** A deterministic generator with a fixed seed. Obviously fake identifiers
+   (`ACCT-000123`, `PARTNER-07`). No values that look like real personal, health or payment data (no SSN-,
+   card- or medical-record-like patterns).
+4. **The skill is the engine.** The participant path uses `azure-cloud-migrate` → `azure-prepare` →
+   `azure-validate` → `azure-deploy`. Where the skill's output conflicts with a decision card or the standards
+   skill, the lab teaches the fix as a visible step and logs it in `docs/facilitator/skill-gap-log.md`. Never
+   pre-shape the source code so the skill looks better than it is.
+5. **`aws/` is frozen after M1** (tag `aws-source-v1`). A change needs an ADR, product-owner approval, a green
+   characterization run and regenerated checkpoints.
+6. **`main` contains no Azure Functions code.** The reference solution lives on the `solution` branch and the
+   catch-up states on `checkpoint/module-<n>` branches; otherwise the skill's assessment would see the answer.
+7. **Keyless and private target state.** Managed identity for every Azure-to-Azure call; storage
+   `allowSharedKeyAccess = false`; local (key) auth disabled on Service Bus, Cosmos DB and Application Insights;
+   Key Vault in RBAC mode; no connection strings containing secrets, SAS tokens or function keys for
+   service-to-service calls; public network access disabled on every data plane; function apps reachable
+   inbound only through private endpoints. The only secret in the design is the external partner API key, held
+   in Key Vault.
+8. **Least privilege, documented.** Every role assignment in the reference is listed in
+   `docs/architecture/rbac-matrix.md` (principal, role, scope, reason). Workload identities never get Owner,
+   Contributor or subscription-scope data roles.
+9. **Azure changes: sandbox only, Terraform only, human-gated.** Agents may run `terraform init`, `fmt`,
+   `validate`, `plan`, `apply`, `tflint`, `checkov` and read-only `az` commands. Before any command that changes
+   Azure or Entra ID:
+   - confirm `az account show` returns the sandbox subscription named in `infra/landing-zone/terraform.tfvars`;
+   - apply only a saved plan (`terraform plan -out tfplan`, then `terraform apply tfplan`) after posting the plan
+     summary (add / change / destroy counts and any replacements) in the session;
+   - **stop and ask the human** if the plan destroys or replaces anything, touches anything outside the lab
+     resource groups, or changes names, SKUs or network posture.
+
+   No ad hoc `az`, portal or MCP changes (no drift). **Human only:** `terraform destroy`, `az group delete`,
+   deleting role assignments outside Terraform, creating Entra app registrations, tenant-wide settings and
+   anything outside the sandbox subscription.
+10. **Docs before code.** Verify every SDK call, binding setting, Terraform resource, API version and runtime
+    version with the Microsoft Learn MCP server or the Terraform registry before using it, and put the source
+    URL in the PR. Anything verified more than 30 days before release is re-verified in M8.
+11. **Pinned, recorded versions.** `docs/versions.md` records, with the date verified: Copilot CLI, Squad, the
+    Azure Skills plugin (and the `azure-cloud-migrate` and `azure-prepare` versions from their `SKILL.md`
+    metadata), Azure CLI, Azure Developer CLI, Azure Functions Core Tools, Terraform and providers, Node.js,
+    Java, Maven, the Functions extension bundle and every SDK. Lockfiles are committed.
+12. **Restricted package feeds are first-class.** Nothing hard-codes a public registry. Ship `.npmrc.example`
+    and `maven-settings.example.xml`. Lab tooling (`labcheck`, the data generator, the inventory tool) uses
+    Node.js built-ins only — no third-party packages.
+13. **Both Copilot clients.** Every participant step works in Copilot CLI and in VS Code agent mode; where they
+    differ, the lab shows both.
+14. **Human approval gates.** The human product owner merges every PR, approves each decision card's starting
+    position and approves anything that changes Azure.
+15. **No secrets in the repo.** `.gitignore` covers Terraform state, `*.tfvars` (except `*.tfvars.example`),
+    `local.settings.json` and `.env`. Enable secret scanning and push protection on the repository.
+
+---
+
+## 3. Repository layout and branches
+
+```text
+lambda-to-functions-migration/
+├── README.md                          # what this is, who it is for, quick starts (participant, facilitator)
+├── SQUAD_BOOTSTRAP.md                 # this file (build time; excluded from the participant edition)
+├── KICKOFF_PROMPT.md                  # squad prompts (build time; excluded from the participant edition)
+├── aws/                               # the source estate — frozen after M1 (tag aws-source-v1)
+│   ├── template.yaml                  # AWS SAM: six functions, buckets, queues, topic, tables, secret, schedule
+│   ├── functions/<function-name>/     # one folder per Lambda (see §4.2)
+│   ├── events/                        # sample events per function
+│   ├── terraform/                     # optional equivalent definition (P1; see L-09)
+│   └── README.md                      # estate map (Mermaid), how to run the tests offline
+├── data/                              # deterministic synthetic batch files + generator (Node.js built-ins)
+├── tests/
+│   ├── scenarios.md                   # scenario catalogue shared by AWS characterization and Azure parity tests
+│   └── golden/                        # normalized expected effects per scenario (captured from the AWS code)
+├── samples/estate-60/                 # generated 60-function sample estate for inventory and wave planning
+├── docs/
+│   ├── lab/                           # participant modules 0–8, prompt cookbook (CLI + VS Code), KQL pack
+│   ├── decisions/cards/               # D1–D12 decision cards
+│   ├── decisions/adr-template.md
+│   ├── facilitator/                   # guide, environment runbook, troubleshooting, cost, dry-run log, skill-gap log
+│   ├── architecture/                  # AWS current state, Azure target, RBAC matrix, network diagram (Mermaid)
+│   ├── versions.md
+│   └── customize.md                   # how an organization adapts the lab
+├── infra/landing-zone/                # Terraform: facilitator-run private sandbox landing zone (§6)
+├── tools/
+│   ├── labcheck/                      # status / next / verify / decide (Node.js built-ins only)
+│   ├── inventory/                     # estate inventory + complexity scoring (Node.js built-ins only)
+│   └── e2e/                           # end-to-end smoke test against a deployed participant environment
+├── scripts/                           # check-agnostic and helper scripts
+├── .github/
+│   ├── copilot-instructions.md        # participant-facing repository instructions (written after the M1 freeze)
+│   ├── agents/migration-coach.agent.md
+│   ├── skills/functions-migration-standards/   # SKILL.md + references/
+│   ├── prompts/                       # reusable prompt files (VS Code)
+│   ├── ISSUE_TEMPLATE/lambda-migration.yml
+│   └── workflows/                     # CI for this repo (the reference deploy workflow lives on `solution`)
+├── .devcontainer/devcontainer.json
+├── .mcp.json                          # shared MCP servers (§14)
+├── .npmrc.example
+├── maven-settings.example.xml
+└── .gitignore
+```
+
+| Branch | Contents |
+|---|---|
+| `main` | Participant starting point: AWS estate, lab docs, Copilot assets, landing zone, tools. **No Azure Functions code.** |
+| `solution` | Reference end state: the skill's `*-azure/` output after the lab's documented fixes, app-layer Terraform, deploy workflow, parity tests |
+| `checkpoint/module-2` … `checkpoint/module-5` | Catch-up states cut from real skill runs (assessment, ADRs, migrated code, adapted IaC) |
+| `dry-run/<yyyy-mm-dd>` | Raw M3 dry-run artifacts (never merged into `main`) |
+| `squad/<issue>-<slug>` | Squad work branches (Squad's GitHub Issues convention) |
+
+The skill writes all output to `<workspace-folder-name>-azure/` at the workspace root and never modifies the
+source. That folder name depends on what participants call their clone, so the lab docs and `labcheck` find the
+single `*-azure/` folder at the repo root instead of hard-coding it. With the default clone name the folder is
+`lambda-to-functions-migration-azure/`, so migrated-code paths carry the repo name twice. On Windows, the clone
+location matters more than the name for the 260-character path limit: a deep or OneDrive-synced parent folder
+can use about as many characters as the repo and output folders combined. So the Module 0 pre-work tells Windows
+participants to clone into a short local folder (for example `C:\src`), not a OneDrive-synced one, and to
+enable Git long paths (`git config --global core.longpaths true`).
+
+---
+
+## 4. Source estate (AWS) — `aws/`
+
+### 4.1 Workflow
+
+Partners drop pipe-delimited batch files (header, detail and trailer records; detail record types `NEW`,
+`CHANGE`, `CLOSE`). The pipeline splits, validates, stores, publishes status, releases, notifies the partner and
+reconciles hourly.
+
+```mermaid
+flowchart LR
+  P[Partner file drop] -->|PUT incoming/| L[(S3 bx-landing)]
+  L -->|ObjectCreated| QI[[SQS bx-intake]]
+  QI --> F1[bx-intake-splitter<br/>Java]
+  F1 -->|part files| S[(S3 bx-staged)]
+  F1 -->|batch item| TB[(DynamoDB bx-batches)]
+  F1 -->|one message per part| QV[[SQS bx-validate]]
+  QV --> F2[bx-record-validator<br/>Node.js CommonJS]
+  F2 --> TR[(DynamoDB bx-records)]
+  F2 -->|counters and final status| TB
+  TB -->|Streams| F3[bx-status-publisher<br/>Node.js ESM]
+  F3 --> SNS{{SNS bx-batch-status}}
+  SNS -->|status = VALIDATED| QR[[SQS bx-release]]
+  SNS -->|all statuses| QA[[SQS bx-audit]]
+  QR --> F4[bx-release-router<br/>Node.js TypeScript]
+  F4 --> RB[(S3 bx-releases)]
+  F4 -->|async invoke| F5[bx-notify-sender<br/>Node.js ESM]
+  F5 --> SM[(Secrets Manager)]
+  F5 -->|NAT egress| API[Partner API]
+  F5 --> TB
+  EB[EventBridge Scheduler<br/>hourly] --> F6[bx-status-reconciler<br/>Java]
+  F6 -->|GSI status-index| TB
+  F6 -->|sync invoke| F5
+```
+
+### 4.2 Functions
+
+| # | Function | Runtime (AWS) | Trigger | What it does | Complexity |
+|---|---|---|---|---|---|
+| 1 | `bx-intake-splitter` | Java 17, Maven, AWS SDK for Java 2.x | SQS `bx-intake` (S3 `ObjectCreated` notifications for `bx-landing/incoming/`) | Streams the file; validates header and trailer counts; creates the batch item idempotently (object key + version ID); writes one part file per record type to `bx-staged/<batchId>/`; sends one message per part to `bx-validate` | Simple |
+| 2 | `bx-record-validator` | Node.js 20, CommonJS, AWS SDK v3 | SQS `bx-validate` (batch size 10, partial batch response, DLQ after 3 receives) | Validates records; `BatchWriteItem` to `bx-records` with unprocessed-item retry; increments batch counters; whichever invocation completes the last part sets `VALIDATED` or `REJECTED` with a conditional update | Simple |
+| 3 | `bx-status-publisher` | Node.js 22, ESM, AWS SDK v3 | DynamoDB Streams on `bx-batches` (event filter: `MODIFY` and `REMOVE` only) | Skips records whose status didn't change; publishes `batch.status.changed` to SNS with a `status` message attribute; publishes `PURGED` when TTL removes a batch | Simple |
+| 4 | `bx-release-router` | Node.js 22, TypeScript (esbuild), AWS SDK v3 | SQS `bx-release` (SNS subscription, filter `status = VALIDATED`, raw delivery off) | Unwraps the SNS envelope; writes a release manifest to `bx-releases/`; sets `RELEASED` with a version check; async-invokes `bx-notify-sender` | Simple+ |
+| 5 | `bx-notify-sender` | Node.js 20, ESM, AWS SDK v3 | Async invoke from #4 (2 retries, on-failure destination `bx-notify-dlq`); sync invoke from #6 | Reads the partner API key from Secrets Manager (cached); POSTs to the partner API with a timeout, retry with jitter and an idempotency key; records the receipt and `NOTIFIED`; the sync path returns `{ receiptId }` | Medium |
+| 6 | `bx-status-reconciler` | Java 17, Maven, AWS SDK for Java 2.x, Powertools | EventBridge Scheduler, `rate(1 hour)` | Pages through GSI `status-index`; recomputes counts from `bx-records`; corrects drift with version-checked updates; emits EMF metrics; sync-invokes `bx-notify-sender` for batches stuck longer than `STUCK_BATCH_HOURS` and stores the receipt | Complex |
+
+**Batch status lifecycle:** `RECEIVED` → `VALIDATED` or `REJECTED` → `RELEASED` → `NOTIFIED`; `PURGED` when the
+batch item expires (TTL).
+
+The mix is deliberately harder than a typical estate (where roughly 90% of functions are simple) so that every
+common pattern appears at least once. Module 7 works at estate-scale proportions.
+
+### 4.3 Resources (SAM)
+
+| Kind | Resources | Notes |
+|---|---|---|
+| S3 | `bx-landing` (versioned; notification on `incoming/` → `bx-intake`), `bx-staged`, `bx-releases` | |
+| SQS | `bx-intake`, `bx-validate`, `bx-release`, `bx-audit` (DLQs where consumed); `bx-notify-dlq` (on-failure destination) | `bx-validate`: maxReceiveCount 3; visibility timeout at least 6× the function timeout |
+| SNS | `bx-batch-status`; subscriptions `bx-release` (filter `status = VALIDATED`) and `bx-audit` (no filter); raw message delivery **off** | |
+| DynamoDB | `bx-batches` (PK `batchId`; stream NEW_AND_OLD_IMAGES; TTL `expiresAt`; GSI `status-index` = `status` + `updatedAt`), `bx-records` (PK `batchId`, SK `recordId`) | |
+| Secrets Manager | `bx/partner-api` | Placeholder value only |
+| Scheduler | `rate(1 hour)` → `bx-status-reconciler` | |
+| Invoke config | `bx-notify-sender`: MaximumRetryAttempts 2, OnFailure → `bx-notify-dlq` | |
+| IAM | One least-privilege execution role per function (SAM policy templates or explicit statements) | Becomes the RBAC mapping in the assessment |
+| Network | All functions VPC-attached through parameters (`VpcSubnetIds`, `VpcSecurityGroupIds`); S3/DynamoDB gateway endpoints and SQS/SNS/Secrets Manager/Lambda interface endpoints are platform-owned and documented in `aws/README.md`; partner egress through NAT | Mirrors the Azure target (VNet integration, private endpoints, NAT) |
+| Observability | X-Ray active tracing (Globals); Powertools logging in the Node.js functions; Powertools logging + metrics (EMF) in `bx-status-reconciler` | |
+
+### 4.4 Deliberate migration hazards
+
+Each one must exist in the code, be covered by a characterization scenario and be called out in the
+facilitator guide:
+
+1. SNS envelope inside the SQS body (raw delivery off) — the router double-parses.
+2. SQS partial batch response (`batchItemFailures`) and a DLQ after three receives.
+3. DynamoDB Streams `REMOVE` events (TTL expiry) handled as `PURGED`.
+4. Conditional writes: `attribute_not_exists` (idempotent create) and a `version` check (optimistic concurrency).
+5. GSI query by status with pagination (`LastEvaluatedKey`).
+6. Async invoke with retries and an on-failure destination.
+7. Sync invoke (`RequestResponse`) whose result the caller stores.
+8. Secrets Manager read with an in-memory cache.
+9. Outbound call from a VPC through NAT to an allow-listed partner endpoint, with a timeout, retry with jitter
+   and an idempotency key.
+10. Configuration through environment variables holding ARNs, queue URLs and table names.
+11. Powertools structured logging, EMF metrics and X-Ray tracing.
+12. Streaming a large object and writing several outputs.
+13. Mixed module styles and runtimes (CommonJS, ESM, TypeScript; `nodejs20.x`, `nodejs22.x`, `java17`).
+
+### 4.5 Characterization tests and golden outputs
+
+- Node.js: the built-in test runner with mocked AWS SDK v3 clients and an HTTP stub for the partner API.
+  Java: JUnit 5 and Mockito.
+- Every scenario in `tests/scenarios.md` (happy path, malformed trailer, duplicate delivery, poison record,
+  partner timeout, stuck batch, TTL purge, concurrent last-part completion) produces **normalized effects** —
+  objects written, messages sent, events published, items written, HTTP calls, metrics — saved to
+  `tests/golden/<scenario>.json` against a documented schema.
+- The same scenarios and golden files drive the Azure parity tests (blob write ↔ S3 put, Service Bus send ↔
+  SQS/SNS, Cosmos DB write ↔ DynamoDB write).
+- No AWS account is needed. Optional: `sam validate --lint`, `sam local invoke`, LocalStack.
+
+---
+
+## 5. Azure target (reference solution, `solution` branch)
+
+These are the **starting positions** the decision cards recommend. Participants may choose differently; the
+reference implements these.
+
+```mermaid
+flowchart LR
+  P[Partner file drop] --> L[(Blob landing)]
+  L -->|BlobCreated| EG[Event Grid system topic]
+  EG -->|managed-identity delivery| QI[[Service Bus queue intake]]
+  QI --> F1[intake-splitter<br/>func-bx-java]
+  F1 --> S[(Blob staged)]
+  F1 --> CB[(Cosmos DB batches)]
+  F1 --> QV[[Service Bus queue validate]]
+  QV --> F2[record-validator<br/>func-bx-node]
+  F2 --> CR[(Cosmos DB records)]
+  F2 --> CB
+  CB -->|change feed + leases| F3[status-publisher<br/>func-bx-node]
+  F3 --> T{{Service Bus topic batch-status}}
+  T -->|subscription release| F4[release-router<br/>func-bx-node]
+  T -->|subscription audit| A[(audit)]
+  F4 --> RB[(Blob releases)]
+  F4 --> QN[[Service Bus queue notify]]
+  QN --> F5[notify-sender<br/>func-bx-notify]
+  F5 -.->|Key Vault reference| KV[(Key Vault)]
+  F5 -->|NAT egress| API[Partner simulator]
+  F5 --> CB
+  TM[Timer trigger<br/>hourly] --> F6[status-reconciler<br/>func-bx-java]
+  F6 --> CB
+  F6 -->|alerts via notify queue| QN
+```
+
+### 5.1 Mapping
+
+| AWS (lab estate) | Azure (reference starting position) | Card |
+|---|---|---|
+| Lambda, Node.js 20/22 (CommonJS, ESM, TypeScript) | Azure Functions on Flex Consumption, Node.js 24, v4 programming model | D1, D10 |
+| Lambda, Java 17 | Flex Consumption, Java 21 (or newer per D10), annotation model with the Maven plugin | D1, D10 |
+| Six Lambdas | Three function apps (§5.2) | D2 |
+| S3 buckets | Data storage account with `landing`, `staged` and `releases` containers; a separate storage account for the Functions host and deployment packages | D5, D7 |
+| S3 → SQS notification | Event Grid system topic (`BlobCreated`, subject filter on the `landing` container's `incoming/` prefix) → Service Bus queue `intake` with managed-identity delivery → Service Bus trigger | D5 |
+| SQS + DLQ + partial batch response | Service Bus Premium queues, `maxDeliveryCount`, built-in dead-letter queue, per-message settlement | D3 |
+| SNS + filtered SQS subscriptions | Service Bus topic `batch-status`; subscriptions `release` (filter on `status = 'VALIDATED'`) and `audit` | D4 |
+| DynamoDB tables | Cosmos DB for NoSQL containers `batches` and `records` (partition key `/batchId`); local auth disabled; data-plane RBAC | D6 |
+| DynamoDB Streams, including `REMOVE` | Cosmos DB trigger (change feed) with a pre-created `leases` container; deletes modelled as soft delete + TTL | D6 |
+| GSI query + pagination | Cosmos DB query with a composite index on `status`, `updatedAt` and continuation tokens | D6 |
+| Conditional writes | ETag optimistic concurrency and conditional create | D6 |
+| EventBridge schedule | Timer trigger (six-field NCRONTAB) | — |
+| Async invoke + on-failure destination | Service Bus queue `notify` + dead-letter queue | D8 |
+| Sync invoke | Redesign to async (default) or HTTPS with an Entra token from the caller's managed identity (advanced) | D8 |
+| Secrets Manager | Key Vault (RBAC); Key Vault reference resolved with the app's user-assigned identity | D7 |
+| IAM execution role per function | User-assigned managed identity per app; least-privilege data-plane roles | D7 |
+| VPC, endpoints, NAT | VNet integration, private endpoints + private DNS, NAT gateway | D11 |
+| CloudWatch Logs, EMF, X-Ray, Powertools | Application Insights (Entra auth) + OpenTelemetry; optional OTLP export | D12 |
+| SAM; GitHub Actions with AWS OIDC | Terraform (`azurerm`, `azapi`); GitHub Actions with Azure OIDC from an in-network runner | D9 |
+
+### 5.2 Function apps (D2)
+
+| App | Language | Functions | Why |
+|---|---|---|---|
+| `func-bx-java` | Java | intake-splitter, status-reconciler | All functions in one app share a language |
+| `func-bx-node` | Node.js | record-validator, status-publisher, release-router | Same workflow and scale profile |
+| `func-bx-notify` | Node.js | notify-sender | Different egress, secret access and partner rate limit: its own identity and maximum instance count (there is no per-function reserved concurrency) |
+
+### 5.3 Identity (D7)
+
+- One user-assigned managed identity per function app, created before the app, so role assignments exist before
+  the first deployment and survive app re-creation.
+- `AzureWebJobsStorage` and the Flex deployment storage use the app's identity; both storage accounts have shared
+  key access disabled.
+- Every trigger and binding connection is identity-based (`<CONNECTION>__fullyQualifiedNamespace` for Service
+  Bus, `<CONNECTION>__accountEndpoint` for Cosmos DB, `<CONNECTION>__blobServiceUri` for Blob), with
+  `__credential = managedidentity` and `__clientId = <identity client ID>`.
+- SDK clients receive the client ID explicitly (`AZURE_CLIENT_ID` app setting → managed identity credential).
+  Never rely on a system-assigned identity or on credential-chain guessing.
+- Data-plane roles at the narrowest scope: Service Bus Data Receiver / Sender on the specific queue, topic or
+  subscription; Storage Blob Data Reader / Contributor on the specific container; Cosmos DB built-in data roles
+  through Cosmos DB's own RBAC, scoped to the database; Key Vault Secrets User on the vault or secret;
+  Monitoring Metrics Publisher on Application Insights for Entra-authenticated telemetry. Verify exact role
+  names on Learn.
+- The Event Grid system topic delivers with its own managed identity (Service Bus Data Sender on `intake`).
+- A separate deployment identity with a GitHub OIDC federated credential scoped to the deploy environment; it can
+  deploy the three apps and nothing else.
+- People have no standing data-plane access; participants get time-boxed read roles in the sandbox for debugging.
+- The Entra tenant, not the subscription, is the identity boundary: a cross-subscription role assignment is
+  created at the target scope by whoever owns that scope.
+- Every app ships `role-requests.yaml` (principal, role, scope, justification): the production pattern when
+  application teams cannot assign roles themselves.
+
+### 5.4 Network (D11)
+
+- Function apps: public network access disabled; inbound private endpoints; outbound virtual network integration
+  on delegated subnets (verify the delegation and subnet sizing for Flex Consumption on Learn); all outbound
+  traffic routed through the VNet.
+- Storage (each sub-resource the Functions host needs — verify), Service Bus Premium, Cosmos DB and Key Vault:
+  private endpoints, public network access disabled, private DNS zones linked to the VNet.
+- Event Grid push delivery cannot reach a private endpoint, so blob events go Event Grid → Service Bus with
+  managed-identity delivery through the trusted-services exception (D5).
+- A NAT gateway on the integration subnets gives a stable egress IP; the partner simulator allow-lists it.
+- Application Insights: local auth disabled, Entra-authenticated ingestion. Azure Monitor Private Link Scope is
+  documented as an option, together with its DNS blast radius.
+- Deployment and testing need line of sight: deploy from a runner inside the VNet (self-hosted, or GitHub-hosted
+  larger runners with Azure private networking); participants test from a jumpbox reached through Azure Bastion.
+
+### 5.5 Observability (D12)
+
+- One Application Insights resource per participant on a shared Log Analytics workspace;
+  `APPLICATIONINSIGHTS_AUTHENTICATION_STRING` uses the app's identity client ID.
+- OpenTelemetry enabled for the host and the workers (verify the current settings for Node.js and Java).
+- `batchId` on every log, span and metric as the correlation key; document where trace context does and doesn't
+  flow across the Event Grid and Service Bus hops.
+- Metric parity with the EMF metrics (`RecordsValidated`, `RecordsRejected`, `DriftCorrected`, `NotificationsSent`).
+- A KQL pack in `docs/lab/kql/`. Optional, vendor-neutral OTLP export to a third-party APM.
+
+### 5.6 IaC and deployment (D9)
+
+- Reference app layer in Terraform (`azurerm`, plus `azapi` where `azurerm` lacks a Flex Consumption setting —
+  verify) that **consumes the landing zone's outputs** instead of creating its own network, DNS, namespace or
+  account.
+- Participant path: `azure-prepare` generates IaC (choose Terraform) and a deployment plan to approve; Module 5
+  adapts the IaC to the existing landing zone and compares it with the reference.
+- GitHub Actions deploy workflow with OIDC on an in-network runner, Flex Consumption deployment (verify the
+  current action and settings), then the e2e smoke test.
+- Event Grid subscriptions are created in IaC, never with ad hoc CLI commands.
+
+---
+
+## 6. Sandbox landing zone — `infra/landing-zone/` (facilitator-run)
+
+Terraform the facilitator applies once per sandbox subscription, modelled on a landing zone owned by a platform
+team.
+
+**Shared** (`rg-bx-shared`): VNet with subnets for private endpoints, participant integration subnets, the
+jumpbox, `AzureBastionSubnet` and an optional self-hosted runner; private DNS zones for every private endpoint
+type used; NAT gateway with a public IP; Log Analytics workspace; Service Bus Premium namespace; Cosmos DB for
+NoSQL account (local auth disabled, public access disabled); Azure Bastion and a Linux jumpbox with the lab
+toolchain installed from configurable feeds; the **partner simulator** (public HTTPS, allow-listed to the NAT
+egress IP, API-key protected, records notifications and exposes a query endpoint for the e2e test); optional
+policy assignments (`policy_mode = audit | deny`) that mimic enterprise guardrails (no public network access, no
+shared key, local auth disabled).
+
+**Per participant** (from a `participants` list): resource group `rg-bx-<alias>`; integration subnet(s);
+Service Bus entities prefixed with the alias (queues `intake`, `validate`, `notify`; topic `batch-status` with
+subscriptions `release` and `audit`); Cosmos DB database `<alias>` with `batches`, `records` and a pre-created
+`leases` container (partition key `/id`); Contributor on their own resource group; **constrained
+role-assignment rights** (RBAC Administrator with a condition that limits assignable roles to the data-plane
+roles in §5.3) at their own entity scopes, plus permission to create Cosmos DB SQL role assignments. That
+permission is granted at the account, so a lab convention and a `labcheck` check keep each participant's
+assignments scoped to their own database; document this trust boundary in the runbook.
+
+**Outputs** (stable names, consumed by the docs, `labcheck` and the reference): VNet and subnet IDs, DNS zone
+IDs, Service Bus namespace ID and FQDN, Cosmos DB account ID and endpoint, Log Analytics workspace ID, NAT
+egress IP, partner simulator URL, jumpbox access instructions.
+
+**Done when:** `fmt`, `validate`, `tflint` and `checkov` are clean (or suppressions are justified); plan and
+apply succeed in the sandbox under guardrail 9 with two test participants; the Security & Identity Reviewer
+approves; `infra/landing-zone/README.md` covers prerequisites, quotas (including the Flex Consumption regional
+memory quota for the cohort size), cost drivers, onboarding a participant and human-only teardown.
+
+---
+
+## 7. Decision cards — `docs/decisions/cards/`
+
+| Card | Question | Reference starting position | Module |
+|---|---|---|---|
+| D1 Hosting | Which plan and instance settings? | Flex Consumption; 2,048 MB instances; no always-ready instances in the lab; a maximum instance count per app to protect downstream services (no per-function reserved concurrency) | 3 |
+| D2 Grouping | How do functions map to apps? | One app per workflow per language; split out a function whose scale limit, identity or secret boundary, or egress differs (`func-bx-notify`) | 3 |
+| D3 Queues | SQS → Storage queues or Service Bus? | Service Bus Premium (private endpoints, dead-lettering, sessions, duplicate detection); per-message settlement replaces the partial batch response | 3 |
+| D4 Pub/sub | SNS → Event Grid or Service Bus topics? | Service Bus topic with filtered subscriptions; subscriptions replace the SNS → SQS fan-out queues | 3 |
+| D5 Object events | How do S3-style notifications arrive? | Event Grid system topic → Service Bus queue (managed-identity delivery) → Service Bus trigger; not the Event Grid–source blob trigger, whose push delivery can't reach a private endpoint | 3 |
+| D6 Data | How does DynamoDB map to Cosmos DB? | API for NoSQL; partition key `/batchId`; composite index for status queries; ETag concurrency; pre-created lease container; soft delete + TTL for deletes; data migration is out of lab scope | 3 |
+| D7 Identity | Which identities and roles, and who assigns them? | §5.3 | 3 |
+| D8 Invocation | What replaces Lambda `Invoke`? | Async → Service Bus queue; sync → redesign to async where possible, otherwise HTTPS behind a private endpoint with an Entra token from the caller's managed identity (advanced) | 3 |
+| D9 IaC and deployment | Skill-generated IaC or platform modules? How does a deployment reach a private app? | Skill-generated Terraform adapted to the landing zone for the sandbox; platform modules for production; OIDC deployment from an in-network runner | 5 |
+| D10 Runtimes and SDKs | Which versions? Bindings or SDK? | Node.js 24; Java 21 unless a newer LTS is GA on Flex Consumption and approved by the organization; bindings first, SDK where a binding can't express the behaviour (ETag, streaming, batching) | 4 |
+| D11 Network | How do inbound, outbound, triggers, DNS and egress work privately? | §5.4 | 5 |
+| D12 Observability | How do we reach parity with CloudWatch, EMF and X-Ray? | §5.5 | 6 |
+
+**Card template** (no more than two pages each, with a verified-on date at the top):
+
+1. The question, and why it matters in migrations
+2. Where it shows up in the lab estate (functions, files)
+3. Options — table: option, when it fits, trade-offs, private-network fit, cost notes
+4. Starting position and rationale (matches the `solution` branch)
+5. When to choose differently
+6. What the Azure Skill does by default (M3 dry-run evidence, with the plugin version)
+7. Verified gotchas, each with a Learn link
+8. How to verify (`labcheck verify` checks and manual checks)
+9. ADR prompts — the questions a participant answers in `docs/decisions/adr-<nn>-<slug>.md`
+
+---
+
+## 8. Lab experience — `docs/lab/`
+
+### 8.1 Modules
+
+| # | Module | Minutes | Participants… | Azure Skills step | Cards | `labcheck verify` gate |
+|---|---|---|---|---|---|---|
+| 0 | Pre-work | 30 | Install and check tools; clone the repo into a short local folder (on Windows, not a OneDrive-synced one, with Git long paths on); sign in to GitHub, Azure CLI and Azure Developer CLI; install the Azure Skills plugin and confirm the Azure MCP server is running; run the AWS characterization tests | Plugin install | — | Toolchain versions; plugin and MCP present; AWS tests green |
+| 1 | Discover | 45 | Tour the estate with the coach; build the inventory and apply the complexity rubric | — | — | Inventory complete; every function scored |
+| 2 | Assess | 45 | Run the assessment; review all 13 report sections against a checklist; log open questions | `azure-cloud-migrate` (assess) | — | Report present with 13 sections; open questions logged |
+| 3 | Decide | 75 | Work D1–D8 with the coach; write the ADRs | — | D1–D8 | Eight ADRs complete |
+| 4 | Migrate code | 150 | Migrate the Node.js functions, then the Java ones; apply the standards skill; run the parity tests locally | `azure-cloud-migrate` (migrate) | D10 | Parity tests pass; identity and configuration standards met |
+| 5 | Infrastructure and deploy | 75 | Generate IaC and approve the deployment plan; adapt the IaC to the landing zone; validate; deploy from the in-network runner or jumpbox; produce role requests | `azure-prepare`, `azure-validate`, `azure-deploy` | D9, D11 | Resources keyless and private; apps running |
+| 6 | Validate | 60 | Run the e2e smoke test; trace a batch in Application Insights; run failure drills (poison message → dead-letter, missing role → 403, DNS misconfiguration) | `azure-diagnostics` (optional) | D12 | E2E passed; drills recorded |
+| 7 | Scale to the estate | 45 | Inventory the 60-function sample estate; pick archetypes and golden functions; draft waves; open one issue and let Copilot cloud agent migrate a simple function (the facilitator pre-runs one as a fallback) | — | — | Wave plan present; one agent PR with green parity tests |
+| 8 | Bring your own Lambda (optional) | 120–180 | One simple and one medium function from their own estate, in their own environment | All | As needed | — |
+
+### 8.2 Sessions
+
+| Session | Modules | Duration |
+|---|---|---|
+| Pre-work | 0 | 30 min |
+| 1 | 1–3 | 2 h 45 min |
+| 2 | 4 | 2 h 30 min |
+| 3 | 5–7 | 3 h |
+| Optional | 8 | 2–3 h |
+
+### 8.3 Participant workflow
+
+- Clone the repository (or create one from the template), branch `work/<alias>`, commit at the end of every
+  module.
+- Behind schedule? `git switch -c work/<alias>-catchup checkpoint/module-<n>`.
+- Every module page has: goal, time box, prerequisites, numbered steps with the exact prompt for Copilot CLI and
+  for VS Code, the decision checkpoint (card links), the expected result, a `labcheck verify <n>` gate and an
+  "If it goes wrong" section.
+
+### 8.4 `labcheck`
+
+`node tools/labcheck status` (module progress, pending decisions), `next` (the next step and the prompt to run),
+`verify <module>` (pass or fail with reasons) and `decide <card>` (P1: walks a card and writes the ADR
+skeleton). Example checks: the assessment report exists with all 13 sections; ADRs D1–D8 are complete; no app
+setting contains `AccountKey=`, `SharedAccessKey=` or a SAS token; `AZURE_CLIENT_ID` and `__clientId` are set for
+every identity-based connection; shared key access and public network access are disabled; the e2e smoke test
+passed. Human-readable output by default; `--json` for a facilitator roll-up.
+
+---
+
+## 9. Participant Copilot assets
+
+| Asset | Requirements |
+|---|---|
+| `.github/copilot-instructions.md` | Lab context and rules: synthetic data only; `aws/` is a frozen reference (lab maintainers change it only through an ADR); decide before you migrate (link the cards); identity, network and observability standards in brief; where outputs go |
+| `.github/agents/migration-coach.agent.md` | Finds the participant's module with `labcheck status`; explains the next step and the exact prompt; at decision points asks the card's questions one at a time, pushes back on choices that break guardrail 7, then drafts the ADR for the participant to edit; cites Learn; never runs Azure-changing commands and never edits `aws/` |
+| `.github/skills/functions-migration-standards/` | `SKILL.md` + references: identity-based connection settings per binding (Node.js and Java); Service Bus settlement and dead-lettering; Cosmos DB leases, ETag and soft delete; Event Grid → Service Bus ingestion; OpenTelemetry and `batchId`; networking; parity testing; how to promote the first migrated function of each archetype to a **golden function** exemplar. Organization-specific values are marked `ORG-CUSTOMIZE` |
+| `.github/prompts/*.prompt.md` + `docs/lab/prompts.md` | Assess the estate, work a decision card, migrate one function, adapt IaC to the landing zone, generate role requests, validate parity, triage a failure — VS Code prompt files with Copilot CLI equivalents |
+| `.github/ISSUE_TEMPLATE/lambda-migration.yml` | One issue per Lambda for Copilot cloud agent: function, runtime, triggers, services, complexity, archetype, golden function to follow, ADR links, acceptance criteria (parity tests, `labcheck` standards), out of scope |
+| `docs/lab/scale-playbook.md` | Inventory → archetypes → golden functions → waves → issues → cloud agent PRs → review checklist → pipeline deployment. States that the cloud agent runs on GitHub Actions without access to private Azure resources and needs package-registry access; deployment stays in the pipeline |
+| `tools/inventory/` + `samples/estate-60/` | Scans SAM, CloudFormation or Terraform (and an optional `aws lambda list-functions` export) plus code; outputs the inventory, archetype and complexity score (rubric in `docs/lab/complexity-rubric.md`) and a draft wave plan. The generated sample estate defaults to 60 functions, about 90% Node.js and 90% simple, and is configurable |
+
+---
+
+## 10. Milestones and acceptance criteria
+
+Order: **M0 → (M1 ∥ M2) → M3 → (M4 ∥ M5 draft) → (M6 ∥ M7) → M8**
+
+| # | Milestone | Owners | Done when |
+|---|---|---|---|
+| M0 | Scaffold, standards and CI | Lead, Tester, Platform Engineer | Layout per §3; README skeleton; CI green (Node.js and Java test stubs, markdown lint, link check, `check-agnostic`, Terraform fmt/validate); `.gitignore`, `.editorconfig`, `.npmrc.example`, `maven-settings.example.xml`; devcontainer builds; `docs/versions.md` populated; data generator deterministic (same seed → same hash); naming ADR (Azure abbreviations, prefixes) |
+| M1 | AWS source estate | AWS Source Builder | Six functions per §4.2 with every hazard in §4.4; SAM template passes `sam validate --lint` (or `cfn-lint`); every scenario's characterization tests pass offline; golden files committed with their schema; `aws/README.md` with the diagram; reference inventory scored with the rubric; Lead approves realism; product owner approves → tag `aws-source-v1` |
+| M2 | Sandbox landing zone | Platform Engineer, Security & Identity Reviewer | §6 "Done when" |
+| M3 | Skill dry-run and gap analysis | Product owner (drives), Functions Migration Engineer (analyses) | Participant path run twice from clean clones in a separate, non-Squad Copilot session with the pinned plugin — whole-repo and per-function workspace variants, Copilot CLI and VS Code; artifacts on `dry-run/<date>`; `docs/facilitator/skill-dry-run.md` (steps, prompts, timings, run-to-run variance); `skill-gap-log.md` confirms or refutes every hypothesis in §13 with evidence; L-01 to L-04 and L-09 decided; resulting lab changes logged as ADRs |
+| M4 | Reference solution and checkpoints | Functions Migration Engineer, Platform Engineer | `solution` branch: all six functions migrated (Node.js 24 v4 model; Java per D10), app-layer Terraform consuming the landing-zone outputs, OIDC deploy workflow on an in-network runner, `role-requests.yaml` per app, RBAC matrix; parity tests green; deployed to the sandbox; e2e smoke test passes; `labcheck verify 4`, `5` and `6` pass on it; checkpoint branches cut from real skill runs plus documented fixes; Security & Identity Reviewer approves |
+| M5 | Decision cards and ADR kit | Lab Author, Lead | D1–D12 per the §7 template with verified links and dates; "skill default" sections grounded in M3 evidence; starting positions match `solution`; ADR template; Lead and Security & Identity Reviewer approve; product owner approves the starting positions |
+| M6 | Lab guide and facilitator kit | Lab Author | Modules 0–8 per §8; prompt cookbook; KQL pack; facilitator guide (agenda, talk track, timings, demo fallbacks); environment runbook (landing zone, onboarding, quotas, cost, teardown, and an organization-readiness checklist: Copilot CLI policy, plugins and marketplaces, MCP allowlist, cloud agent, models, package-registry access); troubleshooting with at least 15 failure modes (symptom → cause → fix); `docs/customize.md` |
+| M7 | Participant Copilot assets and scale kit | Lab Author, Functions Migration Engineer, Tester | §9 complete; coach agent exercised on Modules 1–6 in both clients; a before/after diff proves the standards skill changes the skill's output; `labcheck status`, `next` and `verify` (+ `decide`, P1); inventory tool and 60-function sample estate; issue form exercised with Copilot cloud agent on one simple function (PR with green parity tests) |
+| M8 | Walk-through, pilot readiness and release | Tester (walks), everyone (fixes) | Tester completes the lab from a fresh clone as a participant using only the docs (full run in Copilot CLI; Modules 2–4 in VS Code); each module within ±20% of its time box, or the plan is updated; every documented prompt executed with the pinned versions; all `labcheck` gates pass; links re-verified; participant edition published without `.squad/`, `.github/agents/squad.agent.md`, `SQUAD_BOOTSTRAP.md`, `KICKOFF_PROMPT.md` or dry-run branches; release notes; tag `v1.0.0` |
+
+Every PR includes: a summary, the sources verified (links), test results, screenshots or recordings for lab-doc
+changes, security notes and decision-log updates.
+
+---
+
+## 11. Team, models and routing
+
+### 11.1 Roster
+
+| Role | Owns | Required reviewer for | Model (Copilot CLI) |
+|---|---|---|---|
+| Lead / Migration Architect | Decomposition, architecture, cross-cutting standards, decision-card starting positions (with the product owner), final technical review | Every PR | Claude Opus 5.5 |
+| AWS Source Builder | `aws/`, `data/`, `tests/scenarios.md`, `tests/golden/`, `samples/estate-60/` | — | Claude Sonnet 5.5 |
+| Functions Migration Engineer | M3 analysis, `solution` code, checkpoints, Azure-side parity tests, standards skill content | Source-estate realism (M1) | Claude Sonnet 5.5 |
+| Platform Engineer | `infra/`, app-layer Terraform, GitHub Actions, runner and jumpbox, RBAC delegation | — | Claude Sonnet 5.5 |
+| Security & Identity Reviewer | Guardrails 1–3, 7–9 and 15; RBAC matrix; network posture | Identity, RBAC, network, secrets and `infra/` changes; every plan before apply | GPT-5.6 Sol (a different model family from the Lead, for a real second opinion) |
+| Lab Author | `docs/lab/`, `docs/facilitator/`, decision cards (with the Lead), coach agent, prompt files, `docs/customize.md` | Docs | Claude Opus 5.5 |
+| Tester / Lab Validator | `tools/labcheck/`, `tools/e2e/`, parity harness, CI gates, M8 walk-through | Tests | GPT-5.3-Codex |
+| Scribe (built in) | Decisions and session logs | — | Claude Haiku 5.5 |
+| Ralph (built in) | Moves issues through the board | — | Squad default |
+| 👤 Product owner (human) | Approves work items, starting positions, merges and Azure changes; drives the M3 dry-run; the only one who runs `terraform destroy` | Final say | — |
+
+Model availability depends on the Copilot plan and organization policy; Squad falls back automatically when a
+model isn't enabled. Use only models the organization approves, and check data-retention terms (GitHub documents
+that some models are not covered by zero data retention by default). Keep the team at these seven specialists
+plus Scribe and Ralph.
+
+### 11.2 Routing
+
+| Pattern | Owner |
+|---|---|
+| `aws/**`, `data/**`, `tests/golden/**`, `tests/scenarios.md`, `samples/**` | AWS Source Builder |
+| `*-azure/**` (on `solution` and checkpoints), `tests/parity/**`, `.github/skills/**` | Functions Migration Engineer |
+| `infra/**`, `.github/workflows/**`, `.devcontainer/**` | Platform Engineer |
+| `docs/lab/**`, `docs/facilitator/**`, `docs/decisions/**`, `docs/customize.md`, `.github/agents/migration-coach.agent.md`, `.github/prompts/**`, `.github/copilot-instructions.md` | Lab Author |
+| `tools/**`, `scripts/**` | Tester / Lab Validator |
+| Identity, RBAC, network, secrets, `infra/**` | + Security & Identity Reviewer (required) |
+| Anything unmatched | Lead triages |
+
+### 11.3 How we work in Squad
+
+- The Lead decomposes this PRD into work items with a priority (P0/P1/P2), owner, dependencies and the
+  acceptance criterion each one closes. After human approval, each work item becomes a GitHub issue labelled
+  `squad:<member>` with a priority label and the GitHub milestone `M<n>`.
+- Branches follow `squad/<issue>-<slug>`; PRs say `Closes #<issue>`; the human merges.
+- Reviewer protocol: the Lead reviews everything; the Security & Identity Reviewer is required for identity,
+  RBAC, network, secrets and `infra/`; the Tester for test changes. A rejected author is locked out of that item
+  (Squad's default) — let it work.
+- Ceremonies: a design review before M3, M4 and M6; a retrospective after M3 and M8; a decision review whenever a
+  card's starting position changes.
+- Default parallelism is fine; ask for sequential work when cost matters.
+
+---
+
+## 12. Open decisions for the Lead
+
+| ID | Decision | Starting recommendation | Decide by |
+|---|---|---|---|
+| L-01 | Skill workspace granularity: whole repo or one function per workspace (the output folder lands at the workspace root) | Whole repo for the assessment; one prompt per function for migration — confirm in M3 | M3 |
+| L-02 | Run-to-run variance and checkpoint strategy | Freeze checkpoints from one real run; teach variance explicitly | M3 |
+| L-03 | IaC flavour offered to participants | Terraform; Bicep as an appendix only if the dry-run shows Terraform friction | M3 |
+| L-04 | Participant connectivity to private resources | Bastion + jumpbox; in-network runner for deployments; temporary IP allow-listing for demos only, off by default | M2 |
+| L-05 | Shared or per-participant data services | Shared Service Bus Premium namespace and Cosmos DB account, with per-participant entities and databases | M2 |
+| L-06 | Participant role-assignment rights | Condition-constrained RBAC Administrator at their own scopes; the production pattern is taught through `role-requests.yaml` | M2 |
+| L-07 | Sync-invoke path (needs an Entra app registration) | Default: redesign to async; HTTPS + Entra as an advanced exercise when the tenant allows app registrations | M4 |
+| L-08 | Region and quotas | A region with Flex Consumption, Service Bus Premium and Cosmos DB, and enough Flex memory quota for the cohort | M2 |
+| L-09 | AWS-side definitions | SAM primary; a Terraform equivalent only if M3 shows the skill treats Terraform-defined Lambdas differently | M3 |
+| L-10 | Distribution and license | Template repository for the participant edition; license chosen by the product owner | M8 |
+
+---
+
+## 13. Expected skill gaps — hypotheses to confirm or refute in M3
+
+Derived from the skill's published references and Microsoft Learn. Treat each one as a hypothesis until the
+dry-run proves it.
+
+| # | Hypothesis | If confirmed, the lab… |
+|---|---|---|
+| H1 | S3 events map to the Event Grid–source blob trigger, which needs Event Grid to push to the function endpoint | Teaches D5: Event Grid → Service Bus → Service Bus trigger, because push delivery can't reach a private endpoint |
+| H2 | SQS maps to a Storage queue trigger, with Service Bus reserved for "advanced scenarios" | Uses D3 to choose Service Bus Premium (private endpoints, dead-lettering) |
+| H3 | SNS maps to an Event Grid trigger (push) | Uses D4 to choose Service Bus topics and filtered subscriptions |
+| H4 | The Cosmos DB trigger is generated to create its own lease container, which fails with Entra identities | Pre-creates `leases`; standards-skill rule; troubleshooting entry |
+| H5 | Generated code or settings omit the user-assigned identity's client ID | Standards-skill rule + `labcheck` check |
+| H6 | `REMOVE`/TTL semantics are lost, because the change feed doesn't surface deletes | D6 soft delete + TTL; parity scenario "TTL purge" |
+| H7 | SNS-envelope parsing survives the migration | The parity test fails visibly; standards-skill rule |
+| H8 | The partial batch response isn't translated to per-message settlement | D3; parity scenario "poison record" |
+| H9 | `azure-prepare` creates new network, messaging and data resources instead of using the landing zone | Module 5 adaptation step and reference diff |
+| H10 | The sync invoke becomes an unauthenticated HTTP call | D8; security review; `labcheck` check |
+| H11 | Event Grid subscription guidance is Bicep/ARM-based | Terraform equivalent in the reference; standards-skill rule |
+| H12 | A whole-repo run proposes one app that mixes Java and Node.js | D2 (one language per app) |
+
+---
+
+## 14. MCP servers and tooling for the squad
+
+| Server | Source | Use |
+|---|---|---|
+| GitHub | Built into Copilot CLI | Issues, PRs, reviews |
+| Microsoft Learn (`mslearn`) | `.mcp.json` at the repo root, remote HTTP `https://learn.microsoft.com/api/mcp` | Docs-before-code checks and code samples |
+| Azure MCP Server | Installed with the Azure Skills plugin (don't duplicate it in `.mcp.json`) | Inspect and troubleshoot the sandbox; used by the skills |
+| Terraform (optional) | `.mcp.json`, HashiCorp Terraform MCP server (container or binary) | Provider and resource documentation, current versions |
+
+Rules:
+
+1. Docs before code (guardrail 10).
+2. Azure MCP is for inspection and troubleshooting in the sandbox subscription only; changes go through
+   Terraform (guardrail 9). Never delete anything through MCP.
+3. No secrets in `.mcp.json`; no tokens for private Terraform registries.
+4. Synthetic data only in every tool call.
+5. If a server is unavailable (policy, network), continue without it, say so in the PR and verify in the browser.
+6. Workspace MCP servers load only after folder trust is confirmed. If `squad init` adds a Squad MCP entry, pin it
+   to the installed Squad version — never a moving tag such as `insider` or `latest`.
+
+---
+
+## 15. Working agreements
+
+- Small PRs; tests first for the parity harness, `labcheck` and anything involving concurrency or idempotency.
+- A behaviour change updates the lab doc and the decision card in the same PR.
+- Blocked by Azure policy or permissions? Record the blocker in `.squad/decisions.md` and continue offline.
+- Every participant step must fit its module's time box; if it doesn't, move scope to a stretch exercise rather
+  than rushing the step.
+- Write for developers, platform engineers and security reviewers: define acronyms once, no marketing language,
+  no "should just work".
+- Diagrams as Mermaid source with alt text.
+
+---
+
+## 16. Customization points (for adopters) — `docs/customize.md`
+
+Region; naming prefix; address space; participant list; approved registries (npm, Maven, container images, OS
+packages); Copilot policies (CLI, plugins and marketplaces, MCP allowlist or registry, cloud agent, models);
+runner model; Entra permissions for app registrations; policy mode (`audit` or `deny`); APM export target; the
+standards skill (`ORG-CUSTOMIZE` markers); the `LAB_DENYLIST` secret; the sample estate's size and mix.
+
+---
+
+## 17. Out of scope (stretch candidates)
+
+Data migration from DynamoDB (document the options only), production cutover and traffic shifting, deploying the
+AWS estate (optional), multi-region disaster recovery, cost optimization beyond lab estimates, other targets
+(Container Apps, App Service), Python or C# Lambdas, Step Functions → Durable Functions, API Gateway → API
+Management. Each stretch idea becomes a `stretch` issue, not part of the core modules.
