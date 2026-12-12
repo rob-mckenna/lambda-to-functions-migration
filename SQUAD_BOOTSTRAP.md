@@ -174,6 +174,8 @@ lambda-to-functions-migration/
 ├── .mcp.json                          # shared MCP servers (§14)
 ├── .npmrc.example
 ├── maven-settings.example.xml
+├── .editorconfig                      # LF line endings for editors; CRLF only for *.cmd and *.bat
+├── .gitattributes                     # LF line endings for Git; CRLF only for *.cmd and *.bat; binaries untouched
 └── .gitignore
 ```
 
@@ -558,7 +560,7 @@ Order: **M0 → (M1 ∥ M2) → M3 → (M4 ∥ M5 draft) → (M6 ∥ M7) → M8*
 
 | # | Milestone | Owners | Done when |
 |---|---|---|---|
-| M0 | Scaffold, standards and CI | Lead, Tester, Platform Engineer | Layout per §3; README skeleton; CI green (Node.js and Java test stubs, markdown lint, link check, `check-agnostic`, Terraform fmt/validate); `.gitignore`, `.editorconfig`, `.npmrc.example`, `maven-settings.example.xml`; devcontainer builds; `docs/versions.md` populated; data generator deterministic (same seed → same hash); naming ADR (Azure abbreviations, prefixes) |
+| M0 | Scaffold, standards and CI | Lead, Tester, Platform Engineer | Layout per §3; README skeleton; CI green (Node.js and Java test stubs, markdown lint, link check, `check-agnostic`, Terraform fmt/validate); `.gitignore`, `.gitattributes` and `.editorconfig` (LF line endings; CRLF only for `*.cmd` and `*.bat`), `.npmrc.example`, `maven-settings.example.xml`; devcontainer builds; `docs/versions.md` populated; data generator deterministic (same seed → same hash); naming ADR (Azure abbreviations, prefixes) |
 | M1 | AWS source estate | AWS Source Builder | Six functions per §4.2 with every hazard in §4.4; SAM template passes `sam validate --lint` (or `cfn-lint`); every scenario's characterization tests pass offline; golden files committed with their schema; `aws/README.md` with the diagram; reference inventory scored with the rubric; Lead approves realism; product owner approves → tag `aws-source-v1` |
 | M2 | Sandbox landing zone | Platform Engineer, Security & Identity Reviewer | §6 "Done when" |
 | M3 | Skill dry-run and gap analysis | Product owner (drives), Functions Migration Engineer (analyses) | Participant path run twice from clean clones of `main` built as a participant edition (below), in a separate, non-Squad Copilot session with the pinned plugin — whole-repo and per-function workspace variants, Copilot CLI and VS Code; artifacts on `dry-run/<date>`; `docs/facilitator/skill-dry-run.md` (steps, prompts, timings, run-to-run variance); `skill-gap-log.md` confirms or refutes every hypothesis in §13 with evidence; L-01 to L-04 and L-09 decided; resulting lab changes logged as ADRs |
@@ -582,7 +584,8 @@ and the M8 walk-through use its output; a human publishes it.
 - **Removed from every branch:** `SQUAD_BOOTSTRAP.md`, `KICKOFF_PROMPT.md` and everything Squad added: `.squad/`,
   `.github/agents/squad.agent.md`, Squad's skills (under `.github/skills/` or `.copilot/skills/`; the lab's only
   skill is `.github/skills/functions-migration-standards/`), the `squad_state` entry in `.mcp.json`, Squad's
-  `chat.newSession.defaultMode` setting in `.vscode/settings.json` and Squad's lines in `.gitignore`.
+  `chat.newSession.defaultMode` setting in `.vscode/settings.json` and Squad's lines in `.gitignore` and
+  `.gitattributes` (the line-ending rules stay).
 - **Release check:** `git ls-remote` on the new repository lists only those refs; on every published branch
   `<b>`, `git ls-tree -r --name-only <b> | grep -i squad` and `git grep -il squad <b>` print nothing and
   `scripts/check-agnostic` passes.
@@ -709,6 +712,8 @@ Rules:
 - Write for developers, platform engineers and security reviewers: define acronyms once, no marketing language,
   no "should just work".
 - Diagrams as Mermaid source with alt text.
+- LF line endings in every text file on every OS; only `*.cmd` and `*.bat` use CRLF. `.gitattributes` (added at
+  setup, KICKOFF_PROMPT.md §1) and `.editorconfig` (M0) enforce this; don't override them.
 
 ---
 

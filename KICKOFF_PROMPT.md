@@ -36,6 +36,9 @@ git commit -m "Add Squad bootstrap and kickoff prompts"
 git push -u origin HEAD
 ```
 
+On Windows, Git may warn here that `LF will be replaced by CRLF` for the two files. That's expected; step 2 pins
+LF line endings for the whole repo, which stops the warning.
+
 **2. Install and initialize Squad.** Pin one version and use it everywhere (2.0.0 was the current stable release
 when this kit was written). The two-layer state backend keeps Squad's working state (decisions, agent histories,
 session logs) on a `squad-state` branch plus git notes, so it stays out of your PRs.
@@ -45,6 +48,31 @@ npm install -g @bradygaster/squad-cli@2.0.0
 squad --version
 squad init --state-backend two-layer   # inside the repo folder, never your home folder; answer No to adding @copilot
 squad doctor
+```
+
+Then pin LF line endings for the whole repo, so scripts and the dev container behave the same on every OS. This
+puts the rules at the top of `.gitattributes`, above any rules Squad added, because a later line overrides an
+earlier one. Safe to run more than once:
+
+```bash
+touch .gitattributes
+grep -q '^\* text=auto eol=lf' .gitattributes || {
+cat - .gitattributes > .gitattributes.new <<'EOF'
+# Line endings: LF in every working copy on every OS; CRLF only for Windows batch files
+* text=auto eol=lf
+*.[cC][mM][dD] text eol=crlf
+*.[bB][aA][tT] text eol=crlf
+# Binary files: never convert
+*.jar binary
+*.zip binary
+*.png binary
+*.jpg binary
+*.pdf binary
+
+EOF
+mv .gitattributes.new .gitattributes
+}
+git add --renormalize .
 git add . && git commit -m "Initialize Squad" && git push
 ```
 

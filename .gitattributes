@@ -1,0 +1,19 @@
+# Line endings: LF in every working copy on every OS; CRLF only for Windows batch files
+* text=auto eol=lf
+*.[cC][mM][dD] text eol=crlf
+*.[bB][aA][tT] text eol=crlf
+# Binary files: never convert
+*.jar binary
+*.zip binary
+*.png binary
+*.jpg binary
+*.pdf binary
+
+# Squad: merge and line-ending rules for team state files
+.squad/decisions.md merge=union
+.squad/agents/*/history.md merge=union
+.squad/log/** merge=union
+.squad/orchestration-log/** merge=union
+.squad/rai/audit-trail.md merge=union
+.squad/fact-checker/audit-trail.md merge=union
+.squad/casting/*.json text eol=lf
