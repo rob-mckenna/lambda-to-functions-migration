@@ -162,7 +162,7 @@ lambda-to-functions-migration/
 │   ├── labcheck/                      # status / next / verify / decide (Node.js built-ins only)
 │   ├── inventory/                     # estate inventory + complexity scoring (Node.js built-ins only)
 │   └── e2e/                           # end-to-end smoke test against a deployed participant environment
-├── scripts/                           # check-agnostic and helper scripts
+├── scripts/                           # check-agnostic, build-participant-edition and helper scripts
 ├── .github/
 │   ├── copilot-instructions.md        # participant-facing repository instructions (written after the M1 freeze)
 │   ├── agents/migration-coach.agent.md
@@ -184,6 +184,10 @@ lambda-to-functions-migration/
 | `checkpoint/module-2` … `checkpoint/module-5` | Catch-up states cut from real skill runs (assessment, ADRs, migrated code, adapted IaC) |
 | `dry-run/<yyyy-mm-dd>` | Raw M3 dry-run artifacts (never merged into `main`) |
 | `squad/<issue>-<slug>` | Squad work branches (Squad's GitHub Issues convention) |
+| `squad-state` | Squad's team state for the two-layer backend (decisions, agent histories, logs), alongside Squad's git notes under `refs/notes/squad*`. Squad's git hooks keep both in sync; never checked out, merged or edited by hand |
+
+Only `main`, `solution` and the checkpoint branches go into the participant edition (§10); the other branches and
+all git notes stay in this repo.
 
 The skill writes all output to `<workspace-folder-name>-azure/` at the workspace root and never modifies the
 source. That folder name depends on what participants call their clone, so the lab docs and `labcheck` find the
@@ -516,8 +520,8 @@ memory quota for the cohort size), cost drivers, onboarding a participant and hu
 
 ### 8.3 Participant workflow
 
-- Clone the repository (or create one from the template), branch `work/<alias>`, commit at the end of every
-  module.
+- Clone the repository, or create one from the template with **Include all branches** selected so `solution`
+  and the checkpoints come too. Branch `work/<alias>` and commit at the end of every module.
 - Behind schedule? `git switch -c work/<alias>-catchup checkpoint/module-<n>`.
 - Every module page has: goal, time box, prerequisites, numbered steps with the exact prompt for Copilot CLI and
   for VS Code, the decision checkpoint (card links), the expected result, a `labcheck verify <n>` gate and an
@@ -557,15 +561,31 @@ Order: **M0 → (M1 ∥ M2) → M3 → (M4 ∥ M5 draft) → (M6 ∥ M7) → M8*
 | M0 | Scaffold, standards and CI | Lead, Tester, Platform Engineer | Layout per §3; README skeleton; CI green (Node.js and Java test stubs, markdown lint, link check, `check-agnostic`, Terraform fmt/validate); `.gitignore`, `.editorconfig`, `.npmrc.example`, `maven-settings.example.xml`; devcontainer builds; `docs/versions.md` populated; data generator deterministic (same seed → same hash); naming ADR (Azure abbreviations, prefixes) |
 | M1 | AWS source estate | AWS Source Builder | Six functions per §4.2 with every hazard in §4.4; SAM template passes `sam validate --lint` (or `cfn-lint`); every scenario's characterization tests pass offline; golden files committed with their schema; `aws/README.md` with the diagram; reference inventory scored with the rubric; Lead approves realism; product owner approves → tag `aws-source-v1` |
 | M2 | Sandbox landing zone | Platform Engineer, Security & Identity Reviewer | §6 "Done when" |
-| M3 | Skill dry-run and gap analysis | Product owner (drives), Functions Migration Engineer (analyses) | Participant path run twice from clean clones in a separate, non-Squad Copilot session with the pinned plugin — whole-repo and per-function workspace variants, Copilot CLI and VS Code; artifacts on `dry-run/<date>`; `docs/facilitator/skill-dry-run.md` (steps, prompts, timings, run-to-run variance); `skill-gap-log.md` confirms or refutes every hypothesis in §13 with evidence; L-01 to L-04 and L-09 decided; resulting lab changes logged as ADRs |
+| M3 | Skill dry-run and gap analysis | Product owner (drives), Functions Migration Engineer (analyses) | Participant path run twice from clean clones of `main` built as a participant edition (below), in a separate, non-Squad Copilot session with the pinned plugin — whole-repo and per-function workspace variants, Copilot CLI and VS Code; artifacts on `dry-run/<date>`; `docs/facilitator/skill-dry-run.md` (steps, prompts, timings, run-to-run variance); `skill-gap-log.md` confirms or refutes every hypothesis in §13 with evidence; L-01 to L-04 and L-09 decided; resulting lab changes logged as ADRs |
 | M4 | Reference solution and checkpoints | Functions Migration Engineer, Platform Engineer | `solution` branch: all six functions migrated (Node.js 24 v4 model; Java per D10), app-layer Terraform consuming the landing-zone outputs, OIDC deploy workflow on an in-network runner, `role-requests.yaml` per app, RBAC matrix; parity tests green; deployed to the sandbox; e2e smoke test passes; `labcheck verify 4`, `5` and `6` pass on it; checkpoint branches cut from real skill runs plus documented fixes; Security & Identity Reviewer approves |
 | M5 | Decision cards and ADR kit | Lab Author, Lead | D1–D12 per the §7 template with verified links and dates; "skill default" sections grounded in M3 evidence; starting positions match `solution`; ADR template; Lead and Security & Identity Reviewer approve; product owner approves the starting positions |
 | M6 | Lab guide and facilitator kit | Lab Author | Modules 0–8 per §8; prompt cookbook; KQL pack; facilitator guide (agenda, talk track, timings, demo fallbacks); environment runbook (landing zone, onboarding, quotas, cost, teardown, and an organization-readiness checklist: Copilot CLI policy, plugins and marketplaces, MCP allowlist, cloud agent, models, package-registry access); troubleshooting with at least 15 failure modes (symptom → cause → fix); `docs/customize.md` |
 | M7 | Participant Copilot assets and scale kit | Lab Author, Functions Migration Engineer, Tester | §9 complete; coach agent exercised on Modules 1–6 in both clients; a before/after diff proves the standards skill changes the skill's output; `labcheck status`, `next` and `verify` (+ `decide`, P1); inventory tool and 60-function sample estate; issue form exercised with Copilot cloud agent on one simple function (PR with green parity tests) |
-| M8 | Walk-through, pilot readiness and release | Tester (walks), everyone (fixes) | Tester completes the lab from a fresh clone as a participant using only the docs (full run in Copilot CLI; Modules 2–4 in VS Code); each module within ±20% of its time box, or the plan is updated; every documented prompt executed with the pinned versions; all `labcheck` gates pass; links re-verified; participant edition published without `.squad/`, `.github/agents/squad.agent.md`, `SQUAD_BOOTSTRAP.md`, `KICKOFF_PROMPT.md` or dry-run branches; release notes; tag `v1.0.0` |
+| M8 | Walk-through, pilot readiness and release | Tester (walks), everyone (fixes) | Tester completes the lab as a participant from a fresh clone of the participant edition (below), using only the docs (full run in Copilot CLI; Modules 2–4 in VS Code); each module within ±20% of its time box, or the plan is updated; every documented prompt executed with the pinned versions; all `labcheck` gates pass; links re-verified; participant edition passes its release check (below) and is published; release notes; tag `v1.0.0` |
 
 Every PR includes: a summary, the sources verified (links), test results, screenshots or recordings for lab-doc
 changes, security notes and decision-log updates.
+
+**Participant edition.** What participants receive (a template repository, L-10). A script,
+`scripts/build-participant-edition`, builds it from this repo and must be ready before M3, because the M3 dry-run
+and the M8 walk-through use its output; a human publishes it.
+
+- **Fresh history:** a new repository whose commits the script creates, so nothing in this repo's history is
+  reachable from it.
+- **Refs:** only `main`, `solution`, `checkpoint/module-2` … `checkpoint/module-5` and release tags. No
+  `squad-state`, `squad/*` or `dry-run/*` branches and no git notes (`refs/notes/*`).
+- **Removed from every branch:** `SQUAD_BOOTSTRAP.md`, `KICKOFF_PROMPT.md` and everything Squad added: `.squad/`,
+  `.github/agents/squad.agent.md`, Squad's skills (under `.github/skills/` or `.copilot/skills/`; the lab's only
+  skill is `.github/skills/functions-migration-standards/`), the `squad_state` entry in `.mcp.json`, Squad's
+  `chat.newSession.defaultMode` setting in `.vscode/settings.json` and Squad's lines in `.gitignore`.
+- **Release check:** `git ls-remote` on the new repository lists only those refs; on every published branch
+  `<b>`, `git ls-tree -r --name-only <b> | grep -i squad` and `git grep -il squad <b>` print nothing and
+  `scripts/check-agnostic` passes.
 
 ---
 

@@ -7,36 +7,51 @@ each milestone. `SQUAD_BOOTSTRAP.md` is the source of truth; these prompts only 
 
 ## 1. One-time setup
 
-**Prerequisites:** Git, GitHub CLI, Node.js 22.5 or later (for the Squad CLI), GitHub Copilot CLI with your
-organization's Copilot CLI policy enabled, Azure CLI, Azure Developer CLI and Terraform. For local runs later:
-Java 21 + Maven and Azure Functions Core Tools.
+**Prerequisites:** Git for Windows (the commands below are for Git Bash), GitHub CLI, Node.js 22.5 or later (for
+the Squad CLI), the standalone GitHub Copilot CLI with your organization's Copilot CLI policy enabled (the
+`copilot` command; the `gh copilot` extension isn't enough), Azure CLI, Azure Developer CLI and Terraform. For local
+runs later: Java 21 + Maven and Azure Functions Core Tools.
 
-**1. Create the repo and add the kit files** (PowerShell shown)
+Check the basics first:
 
-```powershell
-gh auth login; gh auth status
-# Windows: cd to a short local folder such as C:\src first, not a OneDrive-synced one;
-# the clone location counts toward Windows' 260-character path limit.
-git config --global core.longpaths true   # lets Git for Windows handle paths over 260 characters
-gh repo create lambda-to-functions-migration --private --clone --description "AWS Lambda to Azure Functions Migration Lab"
+```bash
+node --version                            # 22.5 or later
+command -v copilot && copilot --version   # nothing printed? see "Copilot CLI not found" below
+gh auth status || gh auth login
+```
+
+**1. Clone the repo and add the kit files** (Git Bash shown)
+
+```bash
+# Use a short local folder that OneDrive doesn't sync: the clone path counts toward Windows' 260-character limit.
+mkdir -p /c/repos && cd /c/repos
+git config --global core.longpaths true       # lets Git for Windows handle paths over 260 characters
+gh repo clone lambda-to-functions-migration   # prefix <owner>/ if the repo isn't under your account
+# No repo yet? Create it instead: gh repo create lambda-to-functions-migration --private --clone
 cd lambda-to-functions-migration
-gh repo edit --add-topic aws-lambda --add-topic azure-functions
+gh repo edit -d "AWS Lambda to Azure Functions Migration Lab" --add-topic aws-lambda --add-topic azure-functions
 # copy SQUAD_BOOTSTRAP.md and KICKOFF_PROMPT.md into this folder, then:
 git add SQUAD_BOOTSTRAP.md KICKOFF_PROMPT.md
 git commit -m "Add Squad bootstrap and kickoff prompts"
 git push -u origin HEAD
 ```
 
-**2. Install and initialize Squad.** 2.x is the current stable line; pin the version you validate and use the
-same version everywhere.
+**2. Install and initialize Squad.** Pin one version and use it everywhere (2.0.0 was the current stable release
+when this kit was written). The two-layer state backend keeps Squad's working state (decisions, agent histories,
+session logs) on a `squad-state` branch plus git notes, so it stays out of your PRs.
 
-```powershell
-npm install -g @bradygaster/squad-cli@<pinned-version>
+```bash
+npm install -g @bradygaster/squad-cli@2.0.0
 squad --version
-squad init        # run it inside the repo folder, never in your home folder
-squad doctor      # every check should pass before you start
-git add .; git commit -m "Initialize Squad"; git push
+squad init --state-backend two-layer   # inside the repo folder, never your home folder; answer No to adding @copilot
+squad doctor
+git add . && git commit -m "Initialize Squad" && git push
 ```
+
+- `squad doctor` should show 0 failed. With two-layer, the `history archive integrity` warning ("not applicable")
+  is expected.
+- Why not @copilot: the coding agent runs on GitHub Actions, outside the deny rules and per-agent models in step 5
+  and §3, and M0–M3 work doesn't suit it. Add it later with `squad copilot` if you want it for small M4+ items.
 
 **3. Install the Azure Skills plugin in Copilot CLI** (the squad and the M3 dry-run both use it; these are the
 Learn guide's steps):
@@ -50,25 +65,32 @@ copilot
 /exit
 ```
 
-**4. Add Microsoft Learn MCP** for the docs-before-code rule. Create `.mcp.json` in the repo root (the squad
-extends it in M0):
+**4. Add Microsoft Learn MCP** for the docs-before-code rule. `squad init` already created `.mcp.json` with
+Squad's own `squad_state` entry, so add `mslearn` to it rather than replacing the file (the squad extends it in
+M0). Safe to run more than once:
 
-```json
-{
-  "mcpServers": {
-    "mslearn": { "type": "http", "url": "https://learn.microsoft.com/api/mcp", "tools": ["*"] }
-  }
-}
+```bash
+node -e '
+const fs = require("fs"), f = ".mcp.json";
+const j = fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, "utf8").replace(/^\uFEFF/, "")) : {};
+const k = j.mcpServers || !j.servers ? "mcpServers" : "servers";
+j[k] = { ...j[k], mslearn: { type: "http", url: "https://learn.microsoft.com/api/mcp", tools: ["*"] } };
+fs.writeFileSync(f, JSON.stringify(j, null, 2) + "\n");
+console.log(k + ": " + Object.keys(j[k]).join(", "));
+'
+git add .mcp.json && git commit -m "Add Microsoft Learn MCP server" && git push
 ```
+
+It prints the server names in the file: expect Squad's entry and `mslearn`.
 
 **5. Start the session** with the destructive commands blocked. Signing in to Azure is only needed from M2
 onward.
 
-```powershell
+```bash
 az login
 az account set --subscription "<sandbox-subscription-id>"
 azd auth login
-copilot --agent squad `
+copilot --agent squad \
   --deny-tool='shell(terraform destroy)' --deny-tool='shell(az group delete)'
 ```
 
@@ -80,17 +102,36 @@ copilot --agent squad `
 - Resume later with `copilot --agent squad --resume` plus the same flags (flags aren't saved with the session).
 - Run the squad in Copilot CLI: per-agent models and the deny rules above are CLI features.
 
-**Known setup issues** (seen in earlier Squad builds)
+**Known setup issues** (seen in earlier Squad builds and with Git Bash on Windows)
 
+- **Copilot CLI not found.** `squad doctor` warns "Copilot CLI available" when it can't run `copilot --version`
+  within 5 seconds. If `command -v copilot` prints nothing, install the standalone CLI with
+  `npm install -g @github/copilot` (or `winget install GitHub.Copilot`), open a new terminal and sign in with
+  `/login` on first launch. If `copilot --version` works in your terminal, the warning only affects Squad's watch
+  features.
+- **Commit refused by Squad's pre-commit hook.** With two-layer, the hook stops Squad's working state (decisions,
+  histories, casting, routing) from being committed to your branch. Unstage the files it lists with
+  `git restore --staged <file>` and commit again; don't bypass it with `--no-verify`.
 - **Windows MCP sandbox.** If `squad doctor` passes but a local MCP server (Squad's state server, Azure MCP)
   fails to start with a sandbox, DACL or `WRITE_DAC` error, the cause is Copilot's MCP sandbox hitting an
-  admin-owned folder on `PATH`, not Squad. Launch Copilot from a small script that removes only that folder from
-  the child process's `PATH`, rather than turning MCP sandboxing off globally.
-- **Version drift.** Pin any Squad MCP entry in `.mcp.json` to your installed Squad version (no `insider` or
-  `latest` tags) and use `npx.cmd` on Windows. A mismatch between the CLI and the MCP entry makes the state
-  server flaky.
-- **Breaking changes.** Squad 2.0 changed behaviour from 0.x (see its CHANGELOG). Don't mix versions across the
-  people working in the repo.
+  admin-owned folder on `PATH`, not Squad. Start Copilot with only that folder removed from its `PATH`, rather
+  than turning MCP sandboxing off globally. For example, for Chocolatey's folder:
+
+  ```bash
+  PATH="$(tr ':' '\n' <<<"$PATH" | grep -vi chocolatey | tr '\n' ':' | sed 's/:$//')" copilot --agent squad \
+    --deny-tool='shell(terraform destroy)' --deny-tool='shell(az group delete)'
+  ```
+
+- **Squad's MCP entry.** `squad init` writes Squad's own `squad_state` entry to `.mcp.json`, and `squad doctor`
+  checks that its launch command is portable. Keep it as written, except pin any moving tag such as `@latest` or
+  `@insider` to your installed version (bootstrap §14, rule 6). Don't switch it to `npx.cmd`; that was a 0.x
+  workaround. After updating the Squad CLI, run `squad upgrade`, then `squad doctor`.
+- **Versions.** Squad 2.0 changed behaviour from 0.x (see its CHANGELOG). Don't mix versions across the people
+  working in the repo.
+- **Git Bash window.** If prompts from `squad init` or Copilot CLI don't respond in the standalone Git Bash window,
+  run Git Bash inside Windows Terminal or the VS Code terminal.
+- **Azure resource IDs in Git Bash.** Git Bash turns arguments that start with `/` into Windows paths, which breaks
+  IDs such as `/subscriptions/...` in `az` and `terraform import`. Prefix those commands with `MSYS_NO_PATHCONV=1`.
 
 ---
 
@@ -122,7 +163,15 @@ Paste this after Squad proposes the roster (edit the roster first if needed).
 Yes. Pin models per §11.1 as persistent per-agent overrides: use claude-opus-5.5 for the Lead and the Lab Author; claude-sonnet-5.5 for the AWS Source Builder, the Functions Migration Engineer and the Platform Engineer; gpt-5.6-sol for the Security & Identity Reviewer; gpt-5.3-codex for the Tester; claude-haiku-5.5 for Scribe. Write the routing rules in §11.2 to .squad/routing.md, with the Security & Identity Reviewer as a required reviewer for identity, RBAC, network, secrets and infra/ changes. Then continue with step 2 of my first message.
 ```
 
-Then commit the team: `git add .squad .github; git commit -m "Cast squad"; git push`.
+Then commit the team and make sure its state branch is on GitHub (the second line pushes `squad-state` only if
+Squad's push hook hasn't already):
+
+```bash
+git add .squad .github && git commit -m "Cast squad" && git push
+git ls-remote --exit-code origin squad-state || git push origin squad-state
+```
+
+If the commit is refused, see "Commit refused by Squad's pre-commit hook" in §1.
 
 ---
 
@@ -143,7 +192,7 @@ Platform Engineer: confirm az account show is the sandbox subscription, then run
 **M3 — prepare the dry-run** (you drive the dry-run yourself, outside Squad)
 
 ```text
-Functions Migration Engineer: prepare the M3 dry-run kit — a run sheet with the exact participant prompts for Modules 0–6 (Copilot CLI and VS Code), what to capture at each step (transcript, generated files, timings, plugin and skill versions), and the hypothesis checklist H1–H12 from §13. I'll run it myself in a separate, non-Squad Copilot session from a clean clone and push the artifacts to dry-run/<date>.
+Functions Migration Engineer: prepare the M3 dry-run kit — a run sheet with the exact participant prompts for Modules 0–6 (Copilot CLI and VS Code), what to capture at each step (transcript, generated files, timings, plugin and skill versions), and the hypothesis checklist H1–H12 from §13. I'll run it myself in a separate, non-Squad Copilot session from a clean clone of main built as a participant edition (bootstrap §10) and push the artifacts to dry-run/<date>.
 ```
 
 **M3 — analyse the dry-run**
