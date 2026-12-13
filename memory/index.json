@@ -88,5 +88,15 @@
     "status": "active",
     "createdAt": "2026-12-13T12:13:46.215Z",
     "updatedAt": "2026-12-13T12:13:46.215Z"
+  },
+  {
+    "id": "c0b0fc5d-4c0f-45f7-9dad-403a29d4f3fa",
+    "class": "DECISION",
+    "loadGuidance": "ALWAYS",
+    "title": "Shared-resource RBAC: landing zone pre-assigns per-participant data roles (resolves L-05/L-06 conflict)",
+    "path": ".squad\\decisions\\inbox\\rob-mckenna-via-copilot-shared-resource-rbac-landing-zone-pre-assigns-per-participant-da-c0b0fc5d.md",
+    "status": "active",
+    "createdAt": "2026-12-13T15:50:59.285Z",
+    "updatedAt": "2026-12-13T15:50:59.285Z"
   }
 ]
