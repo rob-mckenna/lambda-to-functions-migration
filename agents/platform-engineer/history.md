@@ -12,3 +12,8 @@
 ## Learnings
 
 <!-- Append new learnings below -->
+
+### 2026-12-13: M0-06 (#6) repo hygiene, PR #54
+- `git check-ignore -v` exits 0 for negated (`!`) matches, so read the leading `!` or confirm with `git add -n -A` on real files.
+- `.gitattributes` already pinned LF (`* text=auto eol=lf`, CRLF for cmd/bat); left unchanged.
+- `.gitignore` deliberately does not ignore `.terraform.lock.hcl` (guardrail 11, lockfiles committed).
