@@ -138,5 +138,15 @@
     "status": "active",
     "createdAt": "2026-12-13T20:57:14.852Z",
     "updatedAt": "2026-12-13T20:57:14.852Z"
+  },
+  {
+    "id": "aca1add9-037c-48b9-b023-46214ab715ff",
+    "class": "DECISION",
+    "loadGuidance": "ALWAYS",
+    "title": "VS Code skills version difference recorded as M3 finding, not a blocker",
+    "path": ".squad\\decisions\\inbox\\rob-mckenna-via-copilot-vs-code-skills-version-difference-recorded-as-m3-finding-not-a-b-aca1add9.md",
+    "status": "active",
+    "createdAt": "2026-12-13T21:06:40.447Z",
+    "updatedAt": "2026-12-13T21:06:40.447Z"
   }
 ]
