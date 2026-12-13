@@ -7,8 +7,8 @@ import org.junit.jupiter.api.Test;
 class PlaceholderTest {
 
     @Test
-    void runsOnTheJdkThatBuildsTheLab() {
-        // The estate targets Java 17 (maven.compiler.release); the build JDK is 21 or newer.
+    void runsOnAJdkAtOrAboveTheReleaseTarget() {
+        // The code targets Java 17 (maven.compiler.release), so any JDK 17 or newer can run it.
         assertTrue(Runtime.version().feature() >= 17);
     }
 }

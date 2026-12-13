@@ -1,6 +1,6 @@
 # bx-record-validator
 
-Node.js (CommonJS) AWS Lambda source function. This folder is a test stub that seeds the M1 layout; the function code, events and characterization tests arrive in M1.
+AWS Lambda function (Node.js, CommonJS) that validates inbound partner records before they are queued for processing.
 
 Run the tests (Node.js built-in runner, no third-party packages):
 

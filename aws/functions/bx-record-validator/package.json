@@ -2,7 +2,7 @@
   "name": "bx-record-validator",
   "version": "0.0.0",
   "private": true,
-  "description": "Synthetic AWS Lambda source function (Node.js, CommonJS). Test stub; function code arrives in M1.",
+  "description": "Validates inbound partner records before they are queued for processing. AWS Lambda function, Node.js (CommonJS).",
   "license": "MIT",
   "engines": {
     "node": ">=20"
