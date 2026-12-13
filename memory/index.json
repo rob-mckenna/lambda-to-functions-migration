@@ -68,5 +68,15 @@
     "status": "active",
     "createdAt": "2026-12-13T07:29:05.450Z",
     "updatedAt": "2026-12-13T07:29:05.450Z"
+  },
+  {
+    "id": "dcf7d79d-7f77-4ffc-ae6f-671f47f6009a",
+    "class": "DECISION",
+    "loadGuidance": "ALWAYS",
+    "title": "BX-BATCH v1 batch format accepted as the M1 contract (PR #55)",
+    "path": ".squad\\decisions\\inbox\\lead-bx-batch-v1-batch-format-accepted-as-the-m1-contract-pr-55-dcf7d79d.md",
+    "status": "active",
+    "createdAt": "2026-12-13T07:37:10.550Z",
+    "updatedAt": "2026-12-13T07:37:10.550Z"
   }
 ]
