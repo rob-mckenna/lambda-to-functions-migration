@@ -12,12 +12,20 @@
     - For all builds, copy it to your user settings file and edit it:
         cp maven-settings.example.xml ~/.m2/settings.xml
         Copy-Item maven-settings.example.xml $HOME\.m2\settings.xml   (PowerShell)
-    - Set the credentials in your shell or CI secret store. Never write them
-      into this file.
-        export MAVEN_FEED_USER=<feed user name>
-        export MAVEN_FEED_TOKEN=<token issued by your feed>
-        $env:MAVEN_FEED_USER = "<feed user name>"        (PowerShell)
-        $env:MAVEN_FEED_TOKEN = "<token issued by your feed>"
+    - Provide MAVEN_FEED_USER and MAVEN_FEED_TOKEN through the environment.
+      Never write them into this file, and never type the token into a
+      command: it would be kept in shell history and terminal logs.
+      - In CI, inject them from the pipeline's secret store or a secret
+        manager.
+      - Locally, use a prompt that does not record the value:
+          read -rp 'Maven feed user: ' MAVEN_FEED_USER && export MAVEN_FEED_USER      (bash)
+          read -rsp 'Maven feed token: ' MAVEN_FEED_TOKEN && export MAVEN_FEED_TOKEN  (bash)
+          $env:MAVEN_FEED_USER = Read-Host 'Maven feed user'                  (PowerShell)
+          $env:MAVEN_FEED_TOKEN = Read-Host -MaskInput 'Maven feed token'     (PowerShell 7+)
+        Windows PowerShell 5.1 has no -MaskInput. For the token use instead:
+          $s = Read-Host 'Maven feed token' -AsSecureString
+          $env:MAVEN_FEED_TOKEN = [System.Net.NetworkCredential]::new('', $s).Password
+        The variables last only for that shell session.
 
   Notes (https://maven.apache.org/settings.html)
     - ${env.NAME} is replaced with the environment variable NAME.
