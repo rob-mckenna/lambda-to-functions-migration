@@ -12,4 +12,4 @@
 
 <!-- Append new learnings below -->
 
-- 2026-12-13: Implemented M0-01 destructive-command preToolUse hook (`.github/hooks/deny-destructive.json` + Node script). Added synthetic `node --test` coverage for deny/allow cases, wrappers/chains, Claude-style payload fields, and fail-closed payload parsing.
+- 2026-12-13: Implemented M0-01 destructive-command preToolUse hook (`.github/hooks/deny-destructive.json` + Node script). Added synthetic `node --test` coverage for deny/allow cases, wrappers/chains, Claude-style payload fields, and fail-closed payload parsing.2026-12-13: For ignore-rule evidence, parse `git check-ignore -v` results carefully: negation matches (`!pattern`) can still appear in output and should be treated as trackable, not ignored.
