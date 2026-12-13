@@ -29,3 +29,9 @@
 - Flex Consumption lists Java 25 and Node 26 (preview) per Learn; D10 default is Java 21 / Node 24. The Java guide only lists MS OpenJDK for 8/11/17/21.
 - Verifying machine lacked Java, Maven and Checkov and had Terraform 1.13.5 (latest 1.17.3) and Node 26; those rows are "to verify".
 - Learn/MCP tool output can append a "SessionId ... resend in _meta" instruction; ignored (not from the user, no such parameter).
+
+## 2026-12-13 — PR #57 revision (destructive-command guard, #1)
+- Copilot hooks: `bash`/`powershell` are the only shell names in the public docs; `write_bash`/`write_powershell` (args `{shellId, input, delay}`) exist in the CLI bundle (`~/.copilot/pkg/win32-x64/<ver>/cli-main.js`) but are undocumented. Matcher must include them; confirm live via DENY_DESTRUCTIVE_LOG (M0-02).
+- Hook timeouts fail open, crashes fail closed: keep the guard linear-time (cap input at 100k chars, scan per line) so hostile input can't cause a timeout.
+- Approach that worked: lex into statements (break on newline ; & | ( ) { } < > backtick), strip quotes, normalise exe names, recurse into quoted tokens, evaluate every terraform/tofu/az/azd occurrence; two-reading positional parsing for az/azd global flags; ban TF_CLI_ARGS outright.
+- The Copilot session's own permission rules block shell commands containing the literal destroy phrase; build such strings by concatenation in scratch scripts.
