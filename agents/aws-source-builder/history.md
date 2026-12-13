@@ -21,3 +21,5 @@
 - No JDK/Maven on this workstation, but Docker works: `docker run --rm -v <dir>:/w -w /w maven:3.9-eclipse-temurin-21 mvn -B test` and `node:20/22/24` images validated the stubs. Delete the root-owned-ish `target/` afterwards (.gitignore not yet covering it until PR #54).
 - docs/versions.md says Node 24.x, but the source estate is nodejs20.x/java17 (bootstrap §4.2): keep the engines/release settings at the source runtimes.
 - WSL Ubuntu has Node 18 only; `node --test` there is a handy negative check.
+
+- 2026-12-13 PR #55 (issue #10): applied review notes F1 (cap MAX_RECORDS at 999999 to keep REC-nnnnnn width and golden hash), F2 and F4 (README: 64-bit unitsTotal; no cross-part ordering or account-state checks). Learning: prefer tightening the cap over widening ID padding when a golden hash is frozen. Commit 521aef0.
