@@ -35,7 +35,7 @@ crash.log
 crash.*.log
 # Credentials and private key material
 .npmrc
-settings.xml
+/settings.xml
 .mvn/settings.xml
 *.pem
 *.key
