@@ -78,5 +78,15 @@
     "status": "active",
     "createdAt": "2026-12-13T07:37:10.550Z",
     "updatedAt": "2026-12-13T07:37:10.550Z"
+  },
+  {
+    "id": "7d5bb4cd-5e55-4739-b978-5e441ebcd01a",
+    "class": "DECISION",
+    "loadGuidance": "ALWAYS",
+    "title": "M0-11 test stubs: runtimes follow the AWS source (Node 20, Java 17), built on pinned JDK 21",
+    "path": ".squad\\decisions\\inbox\\aws-source-builder-m0-11-test-stubs-runtimes-follow-the-aws-source-node-20-java-17--7d5bb4cd.md",
+    "status": "active",
+    "createdAt": "2026-12-13T12:13:46.215Z",
+    "updatedAt": "2026-12-13T12:13:46.215Z"
   }
 ]
