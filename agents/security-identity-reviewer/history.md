@@ -12,3 +12,5 @@
 ## Learnings
 
 <!-- Append new learnings below -->
+
+- **2026-12-13 — PR #54 hygiene review:** Reject when `.gitignore` leaves realistic secret-bearing Terraform JSON tfvars/crash/plan artifacts, package-manager credentials, Maven settings, private keys, or `.aws/`/`.azure/` committable. Verify examples, lockfiles, and Squad metadata remain trackable.
