@@ -108,5 +108,15 @@
     "status": "active",
     "createdAt": "2026-12-13T16:10:23.295Z",
     "updatedAt": "2026-12-13T16:10:23.295Z"
+  },
+  {
+    "id": "fedbbf4e-1290-4b90-b09c-becd0553cb9a",
+    "class": "DECISION",
+    "loadGuidance": "ALWAYS",
+    "title": "L-08: keep max 5 instances; verify per-scale-group semantics and recompute quota per scale group in M2-11",
+    "path": ".squad\\decisions\\inbox\\rob-mckenna-via-copilot-l-08-keep-max-5-instances-verify-per-scale-group-semantics-and-r-fedbbf4e.md",
+    "status": "active",
+    "createdAt": "2026-12-13T20:33:45.425Z",
+    "updatedAt": "2026-12-13T20:33:45.425Z"
   }
 ]
