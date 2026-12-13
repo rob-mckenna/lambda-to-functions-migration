@@ -17,3 +17,8 @@
 - `git check-ignore -v` exits 0 for negated (`!`) matches, so read the leading `!` or confirm with `git add -n -A` on real files.
 - `.gitattributes` already pinned LF (`* text=auto eol=lf`, CRLF for cmd/bat); left unchanged.
 - `.gitignore` deliberately does not ignore `.terraform.lock.hcl` (guardrail 11, lockfiles committed).
+
+### 2026-12-13: M0-07 (#7) package-feed examples, PR #56
+- Maven: server `<id>` must equal mirror `<id>`; `${env.X}` interpolates in settings.xml; validated against settings-1.2.0.xsd via .NET XmlSchemaSet (no `mvn` installed locally).
+- npm: auth keys must be scoped `//host/path/:_authToken`; `npm config list --userconfig <file>` is a safe parse check and masks tokens.
+- `.npmrc` is not ignored on main as of this PR; flagged for PR #54 (owns `.gitignore`).
