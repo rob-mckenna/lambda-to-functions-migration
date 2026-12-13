@@ -48,5 +48,15 @@
     "status": "active",
     "createdAt": "2026-12-13T07:14:46.785Z",
     "updatedAt": "2026-12-13T07:14:46.785Z"
+  },
+  {
+    "id": "9a24d0b6-8d46-44fb-bdee-0ed01cf066e2",
+    "class": "DECISION",
+    "loadGuidance": "ALWAYS",
+    "title": "M0-10 data generator: batch file format choices",
+    "path": ".squad\\decisions\\inbox\\aws-source-builder-m0-10-data-generator-batch-file-format-choices-9a24d0b6.md",
+    "status": "active",
+    "createdAt": "2026-12-13T07:15:58.342Z",
+    "updatedAt": "2026-12-13T07:15:58.342Z"
   }
 ]
