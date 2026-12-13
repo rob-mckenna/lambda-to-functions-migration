@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "hooks": {
+    "preToolUse": [
+      {
+        "type": "command",
+        "matcher": "bash|powershell",
+        "bash": "node \"$COPILOT_HOOK_DIR/deny-destructive.cjs\"",
+        "powershell": "node (Join-Path $env:COPILOT_HOOK_DIR 'deny-destructive.cjs')",
+        "timeoutSec": 10
+      }
+    ]
+  }
+}
