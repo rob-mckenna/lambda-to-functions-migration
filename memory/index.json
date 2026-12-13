@@ -38,5 +38,15 @@
     "status": "active",
     "createdAt": "2026-12-13T06:51:24.639Z",
     "updatedAt": "2026-12-13T06:51:24.639Z"
+  },
+  {
+    "id": "366b4c5e-cb01-4bc1-a8ab-299d73207343",
+    "class": "DECISION",
+    "loadGuidance": "ALWAYS",
+    "title": "M0-01 hook matcher and apply-plan guard",
+    "path": ".squad\\decisions\\inbox\\tester-m0-01-hook-matcher-and-apply-plan-guard-366b4c5e.md",
+    "status": "active",
+    "createdAt": "2026-12-13T07:14:46.785Z",
+    "updatedAt": "2026-12-13T07:14:46.785Z"
   }
 ]
