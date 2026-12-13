@@ -11,3 +11,8 @@
 ## Learnings
 
 <!-- Append new learnings below -->
+
+### 2026-12-13: M0-10 data generator (PR #55)
+- Bootstrap §4 gives no field-level batch format; I defined v1 in data/README.md (H/D/T, pipe-delimited, LF). M1 functions (splitter, validator) must parse this format or the README must change in a deliberate, hash-updating PR.
+- Verified the committed SHA-256 on Windows (Node 26) and WSL Ubuntu (Node 18): identical. WSL is handy for cross-OS checks.
+- Worktree files created by the create tool can land CRLF in the working copy; .gitattributes normalizes to LF on commit.
