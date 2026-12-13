@@ -11,3 +11,13 @@
 ## Learnings
 
 <!-- Append new learnings below -->
+
+### 2026-12-13 — Reviews of PR #58 (M0-03 bootstrap/kickoff, N-12) and PR #59 (M0-16 versions docs)
+- Both REJECTED. #58 reviser: platform-engineer. #59 reviser: tester.
+- #58 blocking issues: §6 not updated for Q1 (c0b0fc5d: the landing zone pre-assigns shared-entity data roles; participants get RBAC Admin on their own resource group only; name the principals and add them to the outputs). Guardrail 9 hook text lags behind #57 (write_bash/write_powershell, tofu, TF_CLI_ARGS, tfplan naming, fail-closed nuance, false positives). The KICKOFF M0-02 test contradicts #57's README procedure.
+- #59 blocking issues: the Copilot CLI minimum is a pre-release above the latest stable. The pinning steps are bash-only (`~`, grep, env vars). It's unclear which plugin route participants use, and COPILOT_HOME must be set on every start.
+- Learnings:
+  - (1) Flex `maximumInstanceCount` applies per per-function scale group (Learn). The D1 card must say "per scale group".
+  - (2) Copilot CLI 1.0.126 `/mcp` has no `status` subcommand (`list` shows connected/failed), but the Learn skill page uses `/mcp status`. Verify live.
+  - (3) Use `$HOME/...` rather than `~/...` in cross-shell participant commands, because PowerShell doesn't expand `~` for native exes.
+  - (4) The hook denies any text that *mentions* a blocked command, so always use `--body-file` / `git commit -F`.
