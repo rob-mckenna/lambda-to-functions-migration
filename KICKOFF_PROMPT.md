@@ -12,6 +12,10 @@ the Squad CLI and the repository's destructive-command hook), the standalone Git
 organization's Copilot CLI policy enabled (the `copilot` command; the `gh copilot` extension isn't enough), Azure
 CLI, Azure Developer CLI and Terraform. For local runs later: Java 21 + Maven and Azure Functions Core Tools.
 
+Minimum versions are stable releases only, never previews or pre-releases. The Copilot CLI minimum is 1.0.125.
+`docs/versions.md` (PR #59) is the single list of every other minimum and pin, including the Azure Skills plugin;
+this file doesn't repeat it.
+
 Check the basics first:
 
 ```bash
@@ -83,17 +87,25 @@ git add . && git commit -m "Initialize Squad" && git push
   **Never run `squad copilot` in this repo:** it adds @copilot to the team and writes a Squad section into
   `.github/copilot-instructions.md`, which is a participant-facing file (bootstrap §9 and §11.3).
 
-**3. Install the Azure Skills plugin in Copilot CLI** (the squad and the M3 dry-run both use it; these are the
-Learn guide's steps):
+**3. Install the Azure Skills plugin in Copilot CLI, pinned** (the squad and the M3 dry-run both use it). This is
+the route `docs/versions.md` and `docs/build/versions-build.md` (PR #59) describe: a pinned local clone loaded with
+`--plugin-dir`, not an unpinned marketplace install. Use a separate profile folder, so the squad's session state
+doesn't mix with the dry-run's clean `$HOME/.copilot-lab` profile:
 
-```text
-copilot
-/plugin marketplace add microsoft/azure-skills
-/plugin install azure@azure-skills
-/mcp reload
-/mcp list
-/exit
+```bash
+git clone --branch v1.2.149 --depth 1 https://github.com/microsoft/azure-skills "$HOME/azure-skills-1.2.149"
+git -C "$HOME/azure-skills-1.2.149" rev-parse HEAD   # must print 6ba8673946c3571c5b0dcf51fe0422cc26d2ada6
+export COPILOT_HOME="$HOME/.copilot-squad"
+export COPILOT_AUTO_UPDATE=false
+copilot --plugin-dir "$HOME/azure-skills-1.2.149"
 ```
+
+If the commit differs, delete the clone and stop; don't use it. In that first session, run `/login` if asked, then
+`/mcp list` and check that the plugin's Azure MCP server is listed, then `/exit`. Set both variables, and pass
+`--plugin-dir`, on every start or resume (the commands in step 5 assume the two `export` lines above are in your
+shell profile). Only if your organization blocks `--plugin-dir` use the marketplace as a fallback
+(`/plugin marketplace add microsoft/azure-skills`, then `/plugin install azure@azure-skills`) and record the
+installed version in `docs/build/versions-build.md`.
 
 **4. Add Microsoft Learn MCP** for the docs-before-code rule. `squad init` already created `.mcp.json` with
 Squad's own `squad_state` entry, so add `mslearn` to it rather than replacing the file (the squad extends it in
@@ -118,35 +130,45 @@ It prints the server names in the file: expect Squad's entry and `mslearn`.
 only a command and its first subcommand, so they can't express `az group delete` or `terraform apply -destroy`.
 The hook loads from the repository in every session, but only once you trust the folder, and it runs on Node.js.
 
+**Before your first Azure sign-in** (`az login` or `azd auth login`), `--yolo` is allowed:
+
 ```bash
-copilot --agent squad --yolo
+copilot --agent squad --plugin-dir "$HOME/azure-skills-1.2.149" --yolo
 ```
+
+**After the first Azure sign-in, never use `--yolo`** (see "Sign in to Azure" below).
 
 - Confirm folder trust when asked, and choose to remember the folder: workspace MCP servers and repository hooks
   load only in trusted folders.
 - Type `/env` at the start of every session and check that `deny-destructive.json` is listed under hooks. Until
-  M0-01 merges there is no hook yet; that is expected, and it is why nobody signs in to Azure yet. From then on, if
-  it isn't listed, stop and fix that before any Azure work. Don't turn on the `disableAllHooks` setting or list the
-  hook in `disabledHooks`; either switches it off.
+  the hook is in the folder you run from (work item M0-01, PR #57) there is none; that is expected, and it is why
+  nobody signs in to Azure yet. From then on, if it isn't listed, stop and fix that before any Azure work. Don't
+  turn on the `disableAllHooks` setting or list the hook in `disabledHooks`; either switches it off.
 - Type `/model` and choose **Claude Opus 5.5** for this kickoff (planning) session.
-- `--yolo` lets the squad work without approval prompts. Nothing prompts before an Azure change either, so
-  guardrail 9's human gate is the plan summary the squad posts and your explicit approval before
-  `terraform apply tfplan`; the hook refuses an apply without a saved plan.
-- Run the **M0-02 live check** once M0-01 has merged (work item M0-02). The single procedure is the "M0-02 live
-  check" section of `.github/hooks/README.md`: it confirms the `write_bash` and `write_powershell` tool names live
-  (they aren't in the public hooks reference), then tries the denials, including `terraform destroy` sent as input
-  to a running shell. Its setup lines are PowerShell; in Git Bash:
+- `--yolo` lets the squad work without approval prompts, which is why it's allowed only while nothing is signed in
+  to Azure: no Azure change is possible yet. Once you're signed in, the hook is a backstop for known destructive
+  forms, not the gate; your explicit approval of every change-capable call is (guardrail 9). The plan summary the
+  squad posts and your approval before `terraform apply tfplan` stay as the second gate; the hook refuses an apply
+  without a saved plan.
+- Run the **M0-02 live check** before #57 merges, from that PR's worktree (work item M0-02). The single procedure
+  is the "M0-02 live check" section of `.github/hooks/README.md`: it confirms the `write_bash` and
+  `write_powershell` tool names live (they aren't in the public hooks reference), then tries the denials, including
+  `terraform destroy` sent as input to a running shell, and the same checks through `run_program` (programmatic
+  tool calling). Its setup lines are PowerShell; in Git Bash:
 
   ```bash
   cp .github/hooks/log-all-tools.json.example .github/hooks/log-all-tools.json   # gitignored; delete after the check
-  DENY_DESTRUCTIVE_LOG=1 copilot --agent squad --yolo
+  DENY_DESTRUCTIVE_LOG=1 copilot --agent squad --plugin-dir "$HOME/azure-skills-1.2.149" --yolo
   ```
 
   `DENY_DESTRUCTIVE_LOG_ARGS=1` also logs argument values, which can contain secrets, so set it only for the
-  check. Pass: every destructive command and the shell-input case are refused with a reason, while
-  `terraform version` and `git status` run.
-- Resume later with `copilot --agent squad --yolo --resume` (or `--continue` for the most recent session). The
-  hook loads from the repository, so there are no deny flags to repeat.
+  check. **Pass:** every destructive command, the shell-input case and the `run_program` case are refused with the
+  hook's own denial text ("Blocked …"), while `terraform version` and `git status` run. A refusal in the model's
+  own words proves nothing: if the denial text isn't the hook's, the check has failed. When it's done, remove
+  `.github/hooks/log-all-tools.json` and `.github/hooks/deny-destructive.log`.
+- Resume later with `--resume` (or `--continue` for the most recent session) on the same command line as the start,
+  with `--yolo` only before the first Azure sign-in. The hook loads from the repository, so there are no deny flags
+  to repeat.
 - Run the squad in Copilot CLI: the per-agent model pins (§3) and the M0-02 live check were set up and checked
   there.
 
@@ -159,6 +181,28 @@ az login
 az account set --subscription "<sandbox-subscription-id>"
 azd auth login
 ```
+
+**From that first sign-in on, no Copilot session on this machine uses `--yolo`**, new or resumed, in any terminal
+(bootstrap guardrail 9). Start and resume like this, in manual or assisted permission mode, and approve every
+change-capable shell or MCP call explicitly:
+
+```bash
+copilot --agent squad --plugin-dir "$HOME/azure-skills-1.2.149"
+copilot --agent squad --plugin-dir "$HOME/azure-skills-1.2.149" --resume
+```
+
+- Check the mode with `/permissions show`; set it with `/permissions manual` (or `assisted`). Assisted mode is a
+  probabilistic judge, not a security boundary, so it doesn't replace your explicit approval of changes.
+- **Have your Copilot administrator set `permissions.disableBypassPermissionsMode` in the organization-managed
+  settings** for the machines used with Azure. It blocks `--yolo`, `--allow-all` and `/allow-all`. GitHub's
+  managed-settings reference shows the value `"disable"`; Copilot CLI also accepts `true`. A value in your own
+  user `settings.json` is only a fallback: you can change it, so it isn't the control. Verify it once before the
+  first sign-in: start with `--yolo` and check that `/allow-all` is refused and `/permissions show` doesn't say
+  allow-all.
+- Don't resume a session that was started with `--yolo` after signing in unless you have first run
+  `/permissions manual` in it; start a fresh session instead where you can.
+- Work item M2-17 (#61) adds a deny for destructive Azure MCP tool calls; it must be done before the first
+  `terraform apply` (#52). Until then, MCP calls that change Azure rely on your approval alone.
 
 **Known setup issues** (seen in earlier Squad builds and with Git Bash on Windows)
 
@@ -176,8 +220,11 @@ azd auth login
   than turning MCP sandboxing off globally. For example, for Chocolatey's folder:
 
   ```bash
-  PATH="$(tr ':' '\n' <<<"$PATH" | grep -vi chocolatey | tr '\n' ':' | sed 's/:$//')" copilot --agent squad --yolo
+  PATH="$(tr ':' '\n' <<<"$PATH" | grep -vi chocolatey | tr '\n' ':' | sed 's/:$//')" \
+    copilot --agent squad --plugin-dir "$HOME/azure-skills-1.2.149"
   ```
+
+  Append `--yolo` only before the first Azure sign-in, as in step 5.
 
   Keep Node.js on that `PATH`: the destructive-command hook runs on Node.js, and a hook that can't start refuses
   every shell command. Check with `/env` as in step 5.
@@ -252,7 +299,7 @@ Platform Engineer: confirm az account show is the sandbox subscription, then run
 **M3 — prepare the dry-run** (you drive the dry-run yourself, outside Squad)
 
 ```text
-Functions Migration Engineer: prepare the M3 dry-run kit — a run sheet with the exact participant prompts for Modules 0–6 (Copilot CLI and VS Code), what to capture at each step (transcript, generated files, timings, plugin and skill versions), and the hypothesis checklist H1–H12 from §13. I'll run it myself in a separate, non-Squad Copilot session from a clean clone of main built as a participant edition (bootstrap §10) and push the artifacts to dry-run/<date>.
+Functions Migration Engineer: prepare the M3 dry-run kit — a run sheet with the exact participant prompts for Modules 0–6 (Copilot CLI and VS Code), what to capture at each step (transcript, generated files, timings, the plugin version for Copilot CLI, the GitHub Copilot for Azure extension version for VS Code, and each client's skill output; differences go to docs/facilitator/skill-gap-log.md), and the hypothesis checklist H1–H12 from §13. I'll run it myself in a separate, non-Squad Copilot session from a clean clone of main built as a participant edition (bootstrap §10) and push the artifacts to dry-run/<date>.
 ```
 
 **M3 — analyse the dry-run**
