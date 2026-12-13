@@ -12,3 +12,9 @@
 ## Learnings
 
 <!-- Append new learnings below -->
+
+## 2026-12-13 — M0-03 (#3, PR #58)
+- Copilot CLI `--deny-tool` shell rules match only command + first subcommand for recognised tools; use a repo preToolUse hook in `.github/hooks/` instead. Repo hooks load only in trusted folders; `/env` lists them; `disableAllHooks` and `disabledHooks` switch them off; a failing hook denies, a timeout allows.
+- `squad copilot` writes a Squad section into `.github/copilot-instructions.md` (participant-facing) — never run it in this repo.
+- Flex Consumption max instance count applies per per-function scale group, not per app (affects quota math).
+- L-06 (RBAC Admin on participant RG) conflicts with L-05 shared namespace/account in the shared RG — open question for the product owner.
