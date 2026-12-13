@@ -20,3 +20,10 @@
 - L-06 (RBAC Admin on participant RG) conflicts with L-05 shared namespace/account in the shared RG — open question for the product owner.
 
 - 2026-12-13 — Reviewed PRs #54–#57. Learning: review guard hooks by probing them in-process with a table of bypass forms, not just the author's tests. PR #57 let through `-destroy=true`, multi-line commands, `TF_CLI_ARGS*`, `$(…)`, `az.cmd`, and az global flags. The CLI matcher is anchored (`^(?:…)$`), and CLI 1.0.126 also has `write_bash`/`write_powershell` (field `input`), so those tool names have to be matched explicitly. Verdicts: #54 REJECT (with security; reviser tester), #55 and #56 APPROVE WITH NOTES, #57 REJECT (reviser platform-engineer).
+
+### 2026-12-13: re-reviews of #54 and #57, reviews of #59 and #60
+- #54: APPROVE WITH NOTES. Verified the patterns with `git check-ignore -v --no-index` on 26 paths. The revision comment's PowerShell table had broken interpolation, so always re-derive evidence instead of trusting it.
+- #57: APPROVE WITH NOTES. 17/17 tests pass. My in-process probe table (54 deny, 31 allow) missed only the array form of Start-Process, which is already deferred to #20. Residual forms (az rest DELETE, a tagged docker image, python -m azure.cli, backslash/concat obfuscation) go to #20 and the README.
+- #59: REJECT. Check CLI slash commands against fetch_copilot_cli_documentation: `/mcp status` doesn't exist. Check "minimum" versions against `gh release list`, because pre-releases can't be participant minimums. `plugin install --from-github` with digests is a revision pin.
+- #60: APPROVE WITH NOTES. A Docker Maven run showed that unpinned default lifecycle plugins (resources 3.4.0) come from Maven's super-POM.
+- Node layering: source runtime (20/22) ≠ toolchain (24) ≠ Squad build-time (>=22.5).
