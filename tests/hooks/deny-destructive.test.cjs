@@ -204,9 +204,221 @@ const DENIED = {
   'text that mentions a command is denied (documented false positive)': [
     'echo "terraform destroy"',
   ],
+  'runtime-generated subcommand or verb in an argument slot (Bash, PowerShell, nested, env prefix)': [
+    'terraform $(printf destroy)',
+    'terraform ${ACTION:-destroy}',
+    '$action=\'destroy\'; terraform $action',
+    'pwsh -Command \'$action="destroy"; terraform $action\'',
+    'ACTION=destroy bash -c \'terraform "$ACTION"\'',
+    'az group $(printf delete) --name rg',
+    'azd $(printf down)',
+    'terraform $ACTION',
+    'terraform "$ACTION" -auto-approve',
+    'terraform "${ACTION}"',
+    'tofu $(echo destroy)',
+    'terraform `echo destroy`',
+    'terraform -chdir=infra $ACTION',
+    'terraform -chdir="$DIR" $ACTION',
+    'terraform $ACTION -auto-approve',
+    'terraform $(printf destroy) -auto-approve',
+    'terraform d$X',
+    'terraform de$X',
+    'terraform %ACTION%',
+    'cmd /c "terraform %ACTION%"',
+    'terraform @args',
+    'terraform @($a)',
+    'terraform ($a)',
+    'terraform $env:TF_ACTION',
+    '& terraform $action',
+    '$a = "destroy"; & "C:\\tools\\terraform.exe" $a',
+    'ACTION=destroy; tofu "$ACTION"',
+    'sudo terraform $ACTION',
+    'echo hi && terraform $(printf destroy)',
+    'bash -c "terraform $ACTION"',
+    'bash -c \'terraform ${ACTION}\'',
+    'az $G delete -n rg',
+    'az group $VERB -n rg',
+    'az group "$VERB" -n rg --yes',
+    'az group ${V:-delete} -n rg',
+    'az `echo group` delete -n rg',
+    'az --subscription x group $(printf delete) -n rg',
+    'az $A $B -n rg',
+    'az $ARGS',
+    'AZ=group; az $AZ delete -n rg',
+    'azd $CMD',
+    'azd "$CMD"',
+    'azd --no-prompt $(printf down)',
+    'azd -e dev $CMD',
+    'azd d$X',
+    'eval "terraform $ACTION"',
+    'eval terraform $ACTION',
+  ],
+  'runtime-generated flag that can become -destroy': [
+    'terraform plan $FLAGS',
+    'terraform plan $(printf -- -destroy)',
+    'terraform plan -out tfplan $EXTRA',
+    'terraform apply tfplan $EXTRA',
+    'terraform plan "${EXTRA_ARGS}"',
+    'terraform plan -$F',
+    'terraform plan --$F',
+    'terraform plan -destroy=$X',
+    'terraform plan -destroy$X',
+    'tofu plan "$@"',
+    'terraform plan $*',
+    'terraform plan @flags',
+    'terraform plan `echo -destroy`',
+    'terraform $FLAGS plan',
+    'TF_FLAGS=-destroy; terraform plan $TF_FLAGS',
+  ],
+  'cmd delayed expansion (!VAR!) and %VAR% computed commands': [
+    'cmd /v:on /c "set tool=terraform& !tool! destroy"',
+    'cmd /V:ON /c "set tool=terraform& !tool! destroy"',
+    'cmd /v /c "set t=az& !t! group delete -n rg"',
+    'cmd /v:on /c "set t=azd& !t! down"',
+    'cmd /v:on /c "set a=destroy& terraform !a!"',
+    'cmd /v:on /c "set a=group& set b=delete& az !a! !b! -n rg"',
+    'cmd /c "set tool=terraform& !tool! destroy"',
+    'cmd /v:on /c "set tool=terraform&& !tool! plan -destroy"',
+    'cmd /v:on /c "set tool=tofu & !tool! destroy -auto-approve"',
+    'set tool=terraform& !tool! destroy',
+    'cmd /c "set tool=terraform& %tool% destroy"',
+    'cmd /v:on /c "set A=plan& terraform !A! -destroy"',
+    'cmd /v:on /c "set tool=terraform& call !tool! destroy"',
+    'cmd /v:on /c "set t=terraform&!t! destroy"',
+    'cmd /v:on /c "set t=terraform&(!t! destroy)"',
+    'cmd /c "for %i in (destroy) do terraform %i"',
+    'cmd /c "for %%i in (destroy) do terraform %%i"',
+  ],
+  'extra argument-slot probes': [
+    'terraform "$(printf destroy)"',
+    'terraform ${!x}',
+    'a=destroy; terraform ${a}',
+    'terraform $($a)',
+    'terraform "$($a)"',
+    'terraform ${env:A}',
+    'bash -c "terraform \\"$ACTION\\""',
+    'foreach ($a in @(\'destroy\')) { terraform $a }',
+    'az group "$(printf delete)"',
+    'terraform plan -out tfplan; terraform $(echo destroy)',
+    'tofu apply $(echo -destroy)',
+  ],
+  'arguments supplied through stdin or a list (xargs, parallel, ForEach-Object)': [
+    'printf destroy | xargs terraform',
+    'echo destroy | xargs tofu',
+    'echo destroy | xargs -n1 terraform',
+    'echo destroy | xargs -n 1 terraform',
+    'echo group delete | xargs az',
+    'printf "group\\ndelete" | xargs -n 2 az',
+    'echo down | xargs azd',
+    'echo destroy | xargs -I{} terraform {}',
+    'echo destroy | xargs -I {} terraform {}',
+    'echo destroy | xargs -I{} sh -c "terraform {}"',
+    'echo destroy | xargs sh -c \'terraform "$@"\' _',
+    'echo destroy | xargs bash -c \'az group $0\'',
+    'echo destroy | /usr/bin/xargs terraform',
+    'echo destroy | sudo xargs terraform',
+    'echo destroy | xargs -r -d "\\n" terraform',
+    'echo destroy | xargs --max-args 1 terraform',
+    'echo destroy | xargs -P 4 -n 1 terraform.exe',
+    'echo destroy | xargs env TF_LOG=1 terraform',
+    'xargs -a args.txt terraform',
+    'cat args.txt | xargs terraform plan',
+    'parallel terraform ::: destroy',
+    'echo destroy | parallel terraform {}',
+    'echo destroy | parallel -j 2 terraform',
+    'echo delete | parallel az group {}',
+    'echo destroy | rush terraform {}',
+    'bash -c "echo destroy | xargs terraform"',
+    'Get-Content args.txt | ForEach-Object { terraform $_ }',
+    '"destroy" | % { terraform $_ }',
+    '"delete" | % { az group $_ }',
+    '"destroy" | ForEach-Object { & terraform $PSItem }',
+    '"down" | ForEach-Object { azd $_ }',
+    '"destroy" | ForEach-Object { terraform "$_" }',
+    '"destroy" | ForEach-Object { terraform ($_) }',
+    'pwsh -Command "\'destroy\' | ForEach-Object { terraform $_ }"',
+    'echo destroy | bash -c \'read a; terraform $a\'',
+    'echo destroy | env xargs terraform',
+    'echo destroy | nohup xargs terraform',
+    'echo destroy | xargs -n1 -P0 terraform',
+    'echo destroy | xargs bash -c \'terraform $0\'',
+    'echo destroy | xargs -I {} bash -lc "terraform {}"',
+    'echo destroy | xargs -I {} pwsh -c "terraform {}"',
+    'printf \'%s\\n\' destroy | xargs -L1 terraform',
+    'find . -name x | xargs -I{} sh -c \'cd {} && terraform destroy\'',
+    'xargs terraform < args.txt',
+    'ForEach-Object { terraform @($_) }',
+    'while read a; do terraform $a; done < actions.txt',
+    'for a in destroy; do terraform $a; done',
+    'read -r a; terraform "$a"',
+  ],
 };
 
 const ALLOWED = [
+  'terraform plan -var "x=$Y"',
+  'terraform plan -var name=$X',
+  'terraform plan -var $NAME=$VALUE -out tfplan',
+  'terraform plan -var-file $VARS -out tfplan',
+  'terraform plan -var-file=$VARS -out tfplan',
+  'terraform -chdir=$DIR plan',
+  'terraform -chdir=$DIR apply tfplan',
+  'terraform -chdir "$DIR" plan -out tfplan',
+  'terraform -chdir="$DIR" plan -out tfplan',
+  'terraform -chdir=$(pwd)/infra plan -out tfplan',
+  'terraform plan -out=$PLAN',
+  'terraform plan -out "$PLAN"',
+  'terraform plan -out $env:TF_PLAN',
+  'terraform apply "$PLAN_DIR/tfplan"',
+  'terraform apply "$PLAN_DIR/plan.tfplan"',
+  'terraform apply -var "region=$REGION" tfplan',
+  'terraform apply -var region=$REGION -auto-approve tfplan',
+  'terraform workspace select $WS',
+  'terraform output $NAME',
+  'terraform state show $ADDR',
+  'terraform init -backend-config="key=$KEY"',
+  'terraform init -backend-config=$CFG',
+  'terraform plan -out tfplan 2>&1 | tee $LOG',
+  'terraform plan -target "module.$NAME" -out tfplan',
+  'TF_VAR_x=$Y terraform plan -out tfplan',
+  'cmd /c "terraform plan -var x=%Y% -out tfplan"',
+  'cmd /v:on /c "set X=1& echo !X!"',
+  'cmd /c "echo %PATH%"',
+  'echo "Hello!"',
+  'echo Hello!world',
+  'az group show --name $RG',
+  'az group list --query "[?name==\'$RG\']"',
+  'az group exists -n $RG',
+  'az --subscription $SUB group show -n rg',
+  'az account show --query id -o tsv',
+  'az group create -n $RG -l $LOC',
+  'az group show -n "$RG" --query properties.provisioningState -o tsv',
+  'az $cmd show',
+  'azd up --environment $ENV',
+  'azd -e $ENV up',
+  'azd --cwd $DIR deploy',
+  'azd env set KEY $VALUE',
+  'azd env get-value "$NAME"',
+  'git ls-files | xargs grep -n terraform',
+  'git ls-files | xargs -n 1 echo az',
+  'ls *.tf | xargs -I{} cp {} backup',
+  'ls | xargs rm',
+  'Get-ChildItem | ForEach-Object { Write-Host $_ }',
+  'Get-ChildItem *.tf | % { $_.Name }',
+  'terraform plan -out tfplan | ForEach-Object { Write-Host $_ }',
+  'ForEach-Object { terraform plan -out tfplan }',
+  'terraform fmt -recursive $DIR',
+  'terraform validate $(pwd)',
+  'terraform show -json $PLAN',
+  'terraform plan -var "name=${NAME:-lab}" -out tfplan',
+  'az group list --subscription $SUB',
+  'az group list --query "[?tags.env==\'$ENV\'].name" -o tsv',
+  'az account set --subscription $SUB',
+  'azd env new $ENV',
+  'azd provision --preview -e $ENV',
+  'echo "do not xargs the lab"',
+  'echo destroy | xargs -n 1 echo terraform',
+  'echo $HOME | xargs echo',
+  'terraform plan -out tfplan',
   '&(\'terraform\') plan -out tfplan',
   '& (\'terraform\') apply tfplan',
   '& $tf plan -out tfplan',
@@ -339,12 +551,22 @@ test('oversized commands are denied and hostile input stays fast', () => {
     '$('.repeat(30000),
     '& ($x) '.repeat(10000),
     '`$(\'"\\'.repeat(15000),
+    '$a '.repeat(30000),
+    '!a! '.repeat(20000),
+    '%a '.repeat(30000),
+    'xargs '.repeat(15000),
+    'az $a '.repeat(12000),
+    `terraform ${'$a '.repeat(25000)}`,
+    `cmd /v:on /c "${'set a=b& !a! '.repeat(6000)}"`,
+    `${'echo x | '.repeat(8000)}xargs terraform`,
   ];
-  const started = Date.now();
+  const timings = [];
   for (const command of hostile) {
+    const started = Date.now();
     evaluatePayload(shellPayload(command));
+    timings.push(Date.now() - started);
   }
-  assert.ok(Date.now() - started < 3000, `hostile input took ${Date.now() - started} ms`);
+  assert.ok(timings.every((ms) => ms < 1000), `each hostile case must stay under 1 s, got ${timings.join(', ')} ms`);
 });
 
 test('hook config matches every shell tool that can run or type commands', () => {
@@ -416,6 +638,76 @@ test('logging mode refuses paths outside the gitignored hooks directory', () => 
   } finally {
     fs.rmSync(outside, { force: true });
     fs.rmSync(wrongExtension, { force: true });
+  }
+});
+
+test('logging mode refuses junction, symlink and hard-link targets', (t) => {
+  const stamp = `${process.pid}-${Date.now()}`;
+  const outsideDir = path.join(__dirname, `.deny-link-target-${stamp}`);
+  const junction = path.join(hookDir, `.deny-link-dir-${stamp}`);
+  const fileLink = path.join(hookDir, `.deny-link-file-${stamp}.log`);
+  const hardLink = path.join(hookDir, `.deny-link-hard-${stamp}.log`);
+  const seed = path.join(__dirname, `.deny-link-seed-${stamp}.log`);
+  const outsideFile = path.join(outsideDir, 'x.log');
+  const verdictFor = (target) => runHook(shellPayload('terraform destroy'), { env: { DENY_DESTRUCTIVE_LOG: target } });
+  let ran = 0;
+  try {
+    fs.mkdirSync(outsideDir);
+    fs.writeFileSync(seed, 'seed\n');
+
+    try {
+      fs.symlinkSync(outsideDir, junction, 'junction');
+      const result = verdictFor(path.join(junction, 'x.log'));
+      assert.equal(result.permissionDecision, 'deny', 'the verdict must not change');
+      assert.ok(!fs.existsSync(outsideFile), 'a junctioned parent must not redirect the log outside .github/hooks');
+      ran += 1;
+    } catch (error) {
+      if (error.name === 'AssertionError') {
+        throw error;
+      }
+      t.diagnostic(`junction not created: ${error.code}`);
+    }
+
+    try {
+      fs.symlinkSync(seed, fileLink, 'file');
+      assert.equal(verdictFor(fileLink).permissionDecision, 'deny');
+      assert.equal(fs.readFileSync(seed, 'utf8'), 'seed\n', 'a symlinked log file must not be written through');
+      ran += 1;
+    } catch (error) {
+      if (error.name === 'AssertionError') {
+        throw error;
+      }
+      t.diagnostic(`file symlink not created: ${error.code}`);
+    }
+
+    try {
+      fs.linkSync(seed, hardLink);
+      assert.equal(verdictFor(hardLink).permissionDecision, 'deny');
+      assert.equal(fs.readFileSync(seed, 'utf8'), 'seed\n', 'a multiply linked log file must not be written');
+      ran += 1;
+    } catch (error) {
+      if (error.name === 'AssertionError') {
+        throw error;
+      }
+      t.diagnostic(`hard link not created: ${error.code}`);
+    }
+  } finally {
+    for (const link of [junction, fileLink, hardLink]) {
+      try {
+        fs.unlinkSync(link);
+      } catch {
+        try {
+          fs.rmdirSync(link);
+        } catch {
+          // not created
+        }
+      }
+    }
+    fs.rmSync(outsideDir, { recursive: true, force: true });
+    fs.rmSync(seed, { force: true });
+  }
+  if (ran === 0) {
+    t.skip('no link type could be created on this machine');
   }
 });
 

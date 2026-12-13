@@ -77,6 +77,27 @@ How it matches: the command is read several ways and denied if any reading denie
   `Remove-AzResourceGroup`), the call is denied because the hook cannot know what runs. Leading
   assignments and wrappers (`FOO=1`, `sudo`, `env`, `time`, `xargs`, `then`, `&`, `.`) are skipped.
   `echo $(date) down`, `$x = Get-Thing -Direction down` and `& $python main.py` are allowed.
+- **Computed arguments.** A word that is generated at run time (`$VAR`, `${VAR:-x}`, `$(...)`,
+  backticks, PowerShell `$var`/`$(...)`/`@splat`, cmd `%VAR%`, `%i`, and `!VAR!`) is tracked through argument
+  parsing together with its literal prefix, and the call is denied when the word could fill:
+  - the Terraform/OpenTofu subcommand position, or a flag position that could become `-destroy`
+    (`terraform $(printf destroy)`, `terraform ${ACTION:-destroy}`, `$action='destroy'; terraform $action`,
+    `pwsh -Command '$action="destroy"; terraform $action'`, `ACTION=destroy bash -c 'terraform "$ACTION"'`);
+  - the verb after `az group`, or the whole subcommand of `az` (`az group $(printf delete) --name rg`);
+  - the first positional of `azd` (`azd $(printf down)`).
+
+  The literal prefix keeps value positions allowed: `-var "x=$Y"`, `-var name=$X`, `-chdir=$DIR` and
+  `-out=$PLAN` followed by a static subcommand are fine, as are `az group create -n $RG -l $LOC`,
+  `az account set --subscription $SUB` and `terraform workspace select $WS`. A path ending in `tfplan`
+  (`$DIR/x.tfplan`) is treated as a saved plan.
+- **cmd delayed expansion.** `!VAR!` is treated as a computed word everywhere, so
+  `cmd /v:on /c "set tool=terraform& !tool! destroy"` is denied.
+- **Arguments from stdin.** `xargs`, `parallel`, `rush` and `gargs` are denied whenever the program they
+  run is `terraform`, `tofu`, `az` or `azd` (`printf destroy | xargs terraform`,
+  `xargs -I{} sh -c "terraform {}"`), whatever its static arguments. The dispatcher's own flags and
+  wrappers (`env`, `sudo`, ...) are skipped; `xargs grep terraform` is allowed. PowerShell
+  `ForEach-Object { terraform $_ }` and `% { az group $_ }` are covered by the computed-argument rule
+  (`$_`, `$PSItem`); a static body such as `% { terraform plan -out tfplan }` is allowed.
 
 Fail-closed: invalid payload JSON, unusable `toolArgs`, a non-string command, a command over
 100,000 characters, or a command that cannot be parsed (unterminated quote, or too complex or deeply
@@ -113,12 +134,23 @@ for `preToolUse`" and "Exit codes for command hooks"):
   `gh pr create --body "... az group delete ..."`. Use `git commit -F file` or `gh pr create --body-file`.
   Any use of the name `TF_CLI_ARGS` is also denied. A command whose first word is a variable or
   `$(...)` and whose arguments include `down`/`destroy` (for example `$HOME/bin/tool down`) is denied too.
+  New with the computed-argument rule (they trade a few false positives for failing closed):
+  - a variable as a bare Terraform argument: `terraform plan $FLAGS`, `terraform $FLAGS plan`,
+    `terraform apply "$PLAN"`, and `terraform plan -newflag $X` for a value flag the hook does not know
+    (use `-out=$PLAN`, `-var name=$X` or `$DIR/x.tfplan` instead);
+  - `az $G delete`, `az $A $B`, `az $ARGS`, `az group --name $RG`, `azd $CMD`, and
+    `azd --unknown-flag $X up`;
+  - any `xargs`/`parallel`/`rush`/`gargs` that dispatches `terraform`, `tofu`, `az` or `azd`, including
+    harmless ones, and text that merely mentions it (`echo "do not use xargs terraform"`);
+  - a word starting with `@name`/`@(` (PowerShell splat), cmd `%i`/`%%i` and `!VAR!` in those argument
+    positions.
 - **Hidden commands:** the hook sees only the text passed to the shell tool. It cannot see
   commands inside scripts the agent runs (`./x.sh`, `terraform` called from `make`), a command
   typed across two `write_bash`/`write_powershell` calls (`terraform ` then `destroy`), arguments
-  supplied through stdin (`echo destroy | xargs terraform`), encoded commands, or an executable and its
-  destructive argument that are both assembled from variables or string concatenation
-  (`& $t $a`, `iex ('terraform ' + 'destroy')`, `$'\x74erraform' destroy`).
+  read from stdin by something other than the dispatchers listed above (`eval "$CMD"`, a wrapper
+  script), encoded commands, or an executable and its destructive argument that are both assembled
+  from variables or string concatenation (`& $t $a`, `iex ('terraform ' + 'destroy')`,
+  `$'\x74erraform' destroy`).
 - **Other tools:** it does not inspect MCP tool calls or file edit tools.
 - **Trust and switches:** repository hooks run only in a trusted folder; `disableAllHooks`
   turns them off; policy-level hooks are the way to make this non-optional.
@@ -147,7 +179,15 @@ hooks). The guard then appends one JSON line per call it sees (time, `toolName`,
 Why refuse custom paths: the log holds the commands an agent ran, and the only place this repo
 guarantees is gitignored is `.github/hooks/*.log`. Refusing everything else is simpler and safer than
 a README warning that someone has to read; if you need another location, change the code on purpose.
-The file is created with mode `0600` where the OS supports it.
+The file is created with mode `0600` where the OS supports it (Windows ignores the mode).
+
+The path is also checked against the real file system, not just by name: the parent directory's real
+path must be `.github/hooks` (a junction or symlink pointing elsewhere is refused), an existing target
+that is a symlink, junction, non-regular file or has more than one hard link is refused, the file is
+opened with `O_NOFOLLOW` where the platform has it, and the opened handle is compared with the path
+(device/inode and real path) before anything is written. A refusal writes one line to stderr and never
+changes the verdict. Reparse points other than symlinks and junctions cannot be told apart by Node and are
+not specially handled.
 
 Redaction with `DENY_DESTRUCTIVE_LOG_ARGS=1` is a best-effort safety net, not a guarantee. It is
 applied to every nested key and string: values under keys that look secret (`token`, `secret`,

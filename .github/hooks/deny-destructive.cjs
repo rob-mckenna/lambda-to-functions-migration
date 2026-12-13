@@ -16,8 +16,36 @@ const TERRAFORM_EXES = new Set(['terraform', 'tofu']);
 const TERRAFORM_VALUE_FLAGS = new Set([
   'backup', 'state', 'state-out', 'var', 'var-file', 'lock-timeout', 'parallelism', 'target', 'replace',
 ]);
+// Used only when a runtime-generated token appears: flags whose next token is their value, so a
+// variable there (`-out $PLAN`, `-chdir "$DIR"`) is not mistaken for a flag or subcommand.
+const TERRAFORM_DYNAMIC_VALUE_FLAGS = new Set([
+  ...TERRAFORM_VALUE_FLAGS,
+  'chdir', 'out', 'plugin-dir', 'backend-config', 'from-module', 'test-directory', 'generate-config-out', 'lockfile', 'filter',
+]);
+// -destroy exists only on these; a computed token after any other subcommand cannot add it.
+const TERRAFORM_DESTROY_FLAG_SUBCOMMANDS = new Set(['plan', 'apply']);
 const AZ_VALUE_FLAGS = new Set(['o', 'output', 'subscription', 'query']);
 const AZD_VALUE_FLAGS = new Set(['c', 'cwd', 'e', 'environment', 'trace-log-file', 'trace-log-url']);
+
+// Programs that build another command's arguments from stdin or a list: xargs, GNU parallel and look-alikes.
+// Their stdin is invisible here, so dispatching to a protected CLI is denied outright.
+const DISPATCHERS = new Set(['xargs', 'parallel', 'rush', 'gargs']);
+const DISPATCH_VALUE_FLAGS = new Set([
+  'I', 'i', 'n', 'L', 'l', 'P', 'd', 'a', 'E', 'e', 's', 'R', 'S', 'j', 'N',
+  'max-args', 'max-procs', 'max-lines', 'max-chars', 'delimiter', 'arg-file', 'replace', 'eof', 'jobs', 'sshlogin', 'colsep', 'results',
+]);
+const DISPATCH_WRAPPERS = new Set(['sudo', 'doas', 'env', 'command', 'exec', 'time', 'nohup', 'nice', 'stdbuf', 'builtin']);
+const SHELL_INTERPRETERS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish', 'pwsh', 'powershell', 'cmd']);
+const MAX_DISPATCH_WINDOW = 64;
+
+// `%VAR%` (cmd), `%i`/`%%i` (cmd for-loop variable) and `!VAR!` (cmd delayed expansion, /v:on) expand at run time.
+const CMD_EXPANSION = /%[A-Za-z_][\w.()-]*%|(?<![\w%])%%?[A-Za-z](?![\w%])|![A-Za-z_]\w*!/;
+// Characters that make a preceding `$` a variable or substitution ($x, ${x}, $(x), $?, $@, $1).
+const EXPANSION_START = /[A-Za-z_{(?@*#!0-9]/;
+
+function isProtectedName(name) {
+  return TERRAFORM_EXES.has(name) || name === 'az' || name === 'azd';
+}
 
 function deny(reason) {
   return { deny: true, reason };
@@ -28,7 +56,11 @@ const ALLOW = Object.freeze({ deny: false });
 // Splits a command string into statements of tokens. Statements break on
 // newlines, ; & | ( ) { } < > and backticks. Quotes are removed (adjacent quoted
 // and unquoted parts concatenate, as in a shell); a token remembers whether any
-// part of it was quoted. Options pick one reading of ambiguous syntax:
+// part of it was quoted. A token whose text is produced at run time ($var, ${...},
+// $(...), a backtick, @splat, %VAR%, !VAR!) is marked `dynamic`, and `prefix` is the
+// lowercased literal text before the first such part, so callers can tell a value
+// (`-chdir=$DIR`, prefix `-chdir=`) from a computed word (`$ACTION`, prefix empty).
+// Options pick one reading of ambiguous syntax:
 //   strip: backtick and caret are PowerShell/cmd escapes and are dropped.
 //   bash:  a backslash escapes the next character (terra\form is terraform).
 //   flat:  ( ) { } only separate tokens, so &('terraform') destroy reads as one command.
@@ -40,13 +72,27 @@ function lex(command, options = {}) {
   let text = '';
   let quoted = false;
   let quote = null;
+  let dynamicAt = -1;
 
+  const markDynamic = () => {
+    if (dynamicAt === -1) {
+      dynamicAt = text.length;
+    }
+  };
   const endToken = () => {
     if (text.length > 0) {
-      tokens.push({ text, quoted });
+      const token = { text, quoted };
+      const expansion = CMD_EXPANSION.exec(text);
+      const at = expansion && (dynamicAt === -1 || expansion.index < dynamicAt) ? expansion.index : dynamicAt;
+      if (at !== -1) {
+        token.dynamic = true;
+        token.prefix = text.slice(0, at).toLowerCase();
+      }
+      tokens.push(token);
     }
     text = '';
     quoted = false;
+    dynamicAt = -1;
   };
   const endStatement = () => {
     endToken();
@@ -61,6 +107,11 @@ function lex(command, options = {}) {
     const next = command[i + 1];
 
     if (quote) {
+      if (quote === '"' && ch === '$' && next !== undefined && EXPANSION_START.test(next)) {
+        markDynamic();
+      } else if (quote === '"' && ch === '`' && !stripMode) {
+        markDynamic();
+      }
       if (quote === '"' && ch === '\\' && next === '"') {
         text += '"';
         i += 1;
@@ -91,6 +142,9 @@ function lex(command, options = {}) {
       text += next;
       i += 1;
     } else if (ch === '`') {
+      // Command substitution: the output becomes arguments of the statement being built.
+      endToken();
+      tokens.push({ text: '`', quoted: false, dynamic: true, prefix: '' });
       endStatement();
     } else if (ch === '\'' || ch === '"') {
       if (text.endsWith('$')) {
@@ -105,6 +159,11 @@ function lex(command, options = {}) {
     } else if (/\s/.test(ch)) {
       endToken();
     } else {
+      if (ch === '$' && next !== undefined && EXPANSION_START.test(next)) {
+        markDynamic();
+      } else if (ch === '@' && text === '' && next !== undefined && /[A-Za-z_(]/.test(next)) {
+        markDynamic();
+      }
       text += ch;
     }
   }
@@ -122,7 +181,7 @@ function exeName(value) {
   return last.toLowerCase().replace(/\.(exe|cmd|bat|com|ps1|sh)$/, '');
 }
 
-function positionals(args, valueFlags, assumeValue) {
+function positionalTokens(args, valueFlags, assumeValue) {
   const result = [];
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i].text;
@@ -133,15 +192,66 @@ function positionals(args, valueFlags, assumeValue) {
       }
       continue;
     }
-    result.push(arg.toLowerCase());
+    result.push({ text: arg.toLowerCase(), dynamic: args[i].dynamic === true, prefix: args[i].prefix || '' });
   }
   return result;
+}
+
+function positionals(args, valueFlags, assumeValue) {
+  return positionalTokens(args, valueFlags, assumeValue).map((token) => token.text);
 }
 
 // A flag's value is ambiguous without a full CLI grammar, so check both the
 // "known value flags only" and "every flag takes a value" readings.
 function positionalVariants(args, valueFlags) {
-  return [positionals(args, valueFlags, false), positionals(args, valueFlags, true)];
+  return [positionalTokens(args, valueFlags, false), positionalTokens(args, valueFlags, true)];
+}
+
+// Can this positional be `word` once any runtime-generated part is filled in?
+function canBe(token, word) {
+  return token.dynamic ? word.startsWith(token.prefix) : token.text === word;
+}
+
+const DYNAMIC_REASON =
+  ' A runtime-generated argument ($VAR, ${...}, $(...), backticks, %VAR%, !VAR!) could be the destructive word, so it is blocked; ' +
+  'spell the subcommand out (variables are fine as flag values, e.g. -var name=$X).';
+
+// A computed token that can become the subcommand or a -destroy flag. Variables in a value
+// position (`-var name=$X`, `-chdir=$DIR`, `-out $PLAN`) cannot, and stay allowed.
+function evaluateTerraformDynamic(args) {
+  let subcommand = null;
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (arg.dynamic) {
+      // `$DIR/tfplan` after apply is a plan path: it can never read as destroy or -destroy.
+      if (/^[^=]*tfplan$/i.test(arg.text)) {
+        continue;
+      }
+      const prefix = arg.prefix;
+      if (subcommand === null && 'destroy'.startsWith(prefix)) {
+        return deny(`Blocked Terraform/OpenTofu: the subcommand is generated at run time and could be destroy.${DYNAMIC_REASON}`);
+      }
+      if (
+        (subcommand === null || TERRAFORM_DESTROY_FLAG_SUBCOMMANDS.has(subcommand)) &&
+        ('-destroy'.startsWith(prefix) || '--destroy'.startsWith(prefix))
+      ) {
+        return deny(`Blocked Terraform/OpenTofu: an argument is generated at run time and could be -destroy.${DYNAMIC_REASON}`);
+      }
+      if (subcommand === null && !prefix.startsWith('-')) {
+        subcommand = 'plan'.startsWith(prefix) ? 'plan' : 'apply'.startsWith(prefix) ? 'apply' : '?';
+      }
+      continue;
+    }
+    const text = arg.text.toLowerCase();
+    if (text.startsWith('-')) {
+      if (!text.includes('=') && TERRAFORM_DYNAMIC_VALUE_FLAGS.has(text.replace(/^-+/, ''))) {
+        i += 1;
+      }
+    } else if (subcommand === null) {
+      subcommand = text;
+    }
+  }
+  return ALLOW;
 }
 
 function evaluateTerraform(args) {
@@ -149,6 +259,13 @@ function evaluateTerraform(args) {
     const match = /^--?destroy(?:=(.*))?$/i.exec(text);
     if (match && !(match[1] !== undefined && /^(false|f|0)$/i.test(match[1]))) {
       return deny('Blocked Terraform/OpenTofu -destroy flag. Destroying infrastructure is human-only (guardrail 9).');
+    }
+  }
+
+  if (args.some((arg) => arg.dynamic)) {
+    const dynamic = evaluateTerraformDynamic(args);
+    if (dynamic.deny) {
+      return dynamic;
     }
   }
 
@@ -184,10 +301,22 @@ function evaluateTerraform(args) {
 
 function evaluateAz(args) {
   for (const pos of positionalVariants(args, AZ_VALUE_FLAGS)) {
-    for (let i = 0; i + 1 < pos.length; i += 1) {
-      if (pos[i] === 'group' && pos[i + 1] === 'delete') {
-        return deny('Blocked destructive Azure CLI command: az group delete. Human-only (guardrail 9).');
+    for (let i = 0; i < pos.length; i += 1) {
+      const nextToken = pos[i + 1];
+      // A computed first word (`az $G delete`) is only suspicious at the start: later positionals are
+      // usually flag values under the "unknown flags take no value" reading.
+      const groupWord = pos[i].dynamic ? i === 0 && canBe(pos[i], 'group') : pos[i].text === 'group';
+      if (nextToken && groupWord && canBe(nextToken, 'delete')) {
+        return deny(
+          pos[i].dynamic || nextToken.dynamic
+            ? `Blocked Azure CLI: a word of \`az group delete\` is generated at run time.${DYNAMIC_REASON}`
+            : 'Blocked destructive Azure CLI command: az group delete. Human-only (guardrail 9).',
+        );
       }
+    }
+    // A lone computed word (`az $ARGS`) can expand to several words, including `group delete`.
+    if (pos.length === 1 && pos[0].dynamic && canBe(pos[0], 'group')) {
+      return deny(`Blocked Azure CLI: the command is generated at run time and could be az group delete.${DYNAMIC_REASON}`);
     }
   }
   return ALLOW;
@@ -195,11 +324,56 @@ function evaluateAz(args) {
 
 function evaluateAzd(args) {
   for (const pos of positionalVariants(args, AZD_VALUE_FLAGS)) {
-    if (pos[0] === 'down') {
-      return deny('Blocked destructive Azure Developer CLI command: azd down. Human-only (guardrail 9).');
+    if (pos[0] && canBe(pos[0], 'down')) {
+      return deny(
+        pos[0].dynamic
+          ? `Blocked Azure Developer CLI: the command is generated at run time and could be azd down.${DYNAMIC_REASON}`
+          : 'Blocked destructive Azure Developer CLI command: azd down. Human-only (guardrail 9).',
+      );
     }
   }
   return ALLOW;
+}
+
+// Is a protected CLI (terraform, tofu, az, azd) the program a dispatcher runs? Walks past the
+// dispatcher's own flags and wrappers; for a shell (`xargs sh -c '...'`) any later token that
+// names a protected CLI counts, since the dispatcher substitutes stdin into that string.
+function dispatchesProtectedCli(tokens, exes, start) {
+  const limit = Math.min(tokens.length, start + 1 + MAX_DISPATCH_WINDOW);
+  let skipValue = false;
+  for (let k = start + 1; k < limit; k += 1) {
+    if (isProtectedName(exes[k])) {
+      return true;
+    }
+    if (skipValue) {
+      skipValue = false;
+      // In `xargs -I {} sh -c ...` the value `{}` vanishes from the token list, so a value-looking
+      // interpreter or wrapper is the command itself.
+      if (!SHELL_INTERPRETERS.has(exes[k]) && !DISPATCH_WRAPPERS.has(exes[k])) {
+        continue;
+      }
+    }
+    const text = tokens[k].text;
+    if (text.startsWith('-')) {
+      skipValue = !text.includes('=') && DISPATCH_VALUE_FLAGS.has(text.replace(/^-+/, ''));
+      continue;
+    }
+    if (isAssignmentWord(text) || DISPATCH_WRAPPERS.has(exes[k])) {
+      continue;
+    }
+    if (SHELL_INTERPRETERS.has(exes[k])) {
+      for (let m = k + 1; m < limit; m += 1) {
+        if (DISPATCHERS.has(exes[m])) {
+          break;
+        }
+        if (tokens[m].text.split(/[\s;&|(){}<>`$"']+/).some((word) => isProtectedName(exeName(word)))) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+  return false;
 }
 
 function evaluateStatement(tokens, depth) {
@@ -219,11 +393,19 @@ function evaluateStatement(tokens, depth) {
   // Each executable occurrence owns the tokens up to the next one, keeping the scan linear.
   const exes = tokens.map((token) => (token.text.startsWith('-') ? '' : exeName(token.text)));
   for (let i = 0; i < tokens.length; i += 1) {
-    if (!TERRAFORM_EXES.has(exes[i]) && exes[i] !== 'az' && exes[i] !== 'azd') {
+    if (DISPATCHERS.has(exes[i]) && dispatchesProtectedCli(tokens, exes, i)) {
+      return deny(
+        `Blocked: ${exes[i]} would run a protected infrastructure CLI (terraform, tofu, az, azd) with arguments read from stdin, ` +
+        'which the hook cannot see. Run the command directly with its arguments spelled out (guardrail 9).',
+      );
+    }
+  }
+  for (let i = 0; i < tokens.length; i += 1) {
+    if (!isProtectedName(exes[i])) {
       continue;
     }
     let end = i + 1;
-    while (end < tokens.length && !(TERRAFORM_EXES.has(exes[end]) || exes[end] === 'az' || exes[end] === 'azd')) {
+    while (end < tokens.length && !isProtectedName(exes[end])) {
       end += 1;
     }
     const args = tokens.slice(i + 1, end);
@@ -296,7 +478,7 @@ function scanStatements(command, budget) {
   };
   const endToken = () => {
     if (token && token.text.length > 0) {
-      if (/%[A-Za-z_]\w*%/.test(token.text)) {
+      if (/%[A-Za-z_]\w*%/.test(token.text) || /![A-Za-z_]\w*!/.test(token.text)) {
         token.dynamic = true;
       }
       tokens.push(token);
@@ -685,6 +867,7 @@ function describeType(value) {
 
 // Custom log paths are only honoured inside this directory, where `*.log` is gitignored
 // (see .gitignore next to this script), so a log of commands cannot be committed by accident.
+// The path is checked lexically here and again against the real file system in openLogFile.
 function resolveLogFile(target) {
   if (/^(1|true)$/i.test(target)) {
     return path.join(__dirname, 'deny-destructive.log');
@@ -693,6 +876,60 @@ function resolveLogFile(target) {
   const relative = path.relative(__dirname, file);
   const inside = relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative);
   return inside && file.toLowerCase().endsWith('.log') ? file : null;
+}
+
+function isInside(root, candidate) {
+  const relative = path.relative(root, candidate);
+  return relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative);
+}
+
+// Opens the log for append without following links out of .github/hooks:
+//   - the parent directory's real path must be this directory (no junction/symlinked parent);
+//   - an existing target must be a regular file, not a symlink/junction/reparse point, with one hard link;
+//   - O_NOFOLLOW where the platform has it, and the opened handle is compared with the path
+//     afterwards (device/inode, real path), so a swap between the checks and the open is caught
+//     before anything is written.
+// Throws when any check fails; the caller treats that as "do not log".
+function openLogFile(file) {
+  const hooksReal = fs.realpathSync(__dirname);
+  const parentReal = fs.realpathSync(path.dirname(file));
+  if (path.relative(hooksReal, parentReal) !== '' && !isInside(hooksReal, parentReal)) {
+    throw new Error('log directory resolves outside .github/hooks');
+  }
+  const target = path.join(parentReal, path.basename(file));
+
+  let existing = null;
+  try {
+    existing = fs.lstatSync(target, { bigint: true });
+  } catch (error) {
+    if (error.code !== 'ENOENT') {
+      throw error;
+    }
+  }
+  if (existing && (existing.isSymbolicLink() || !existing.isFile() || existing.nlink > 1n)) {
+    throw new Error('log target is a link, not a regular file, or has several hard links');
+  }
+
+  const noFollow = fs.constants.O_NOFOLLOW || 0;
+  const fd = fs.openSync(target, fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_CREAT | noFollow, 0o600);
+  try {
+    const opened = fs.fstatSync(fd, { bigint: true });
+    const now = fs.lstatSync(target, { bigint: true });
+    const sameFile = opened.dev === now.dev && opened.ino === now.ino;
+    if (!opened.isFile() || opened.nlink > 1n || now.isSymbolicLink() || !sameFile) {
+      throw new Error('log target changed while opening');
+    }
+    if (existing && (existing.dev !== opened.dev || existing.ino !== opened.ino)) {
+      throw new Error('log target was replaced');
+    }
+    if (!isInside(hooksReal, fs.realpathSync(target))) {
+      throw new Error('log target resolves outside .github/hooks');
+    }
+  } catch (error) {
+    fs.closeSync(fd);
+    throw error;
+  }
+  return fd;
 }
 
 function appendLog(payload, verdict) {
@@ -720,7 +957,18 @@ function appendLog(payload, verdict) {
     if (/^(1|true)$/i.test(process.env.DENY_DESTRUCTIVE_LOG_ARGS || '') && args) {
       entry.args = redactValue(args);
     }
-    fs.appendFileSync(file, `${JSON.stringify(entry)}\n`, { mode: 0o600 });
+    let fd;
+    try {
+      fd = openLogFile(file);
+    } catch {
+      process.stderr.write('deny-destructive: log file refused (link, outside .github/hooks/, several hard links, not a plain file, or unwritable); not logging.\n');
+      return;
+    }
+    try {
+      fs.writeSync(fd, `${JSON.stringify(entry)}\n`);
+    } finally {
+      fs.closeSync(fd);
+    }
   } catch {
     // Logging must never change the guard's behaviour.
   }
