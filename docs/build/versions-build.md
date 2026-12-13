@@ -22,12 +22,34 @@ it yet.
 
 ## Azure Skills plugin pin in build sessions
 
-Build sessions use the same plugin pin as participants (tag `v1.2.149`, commit
-`6ba8673946c3571c5b0dcf51fe0422cc26d2ada6`), so what the squad sees matches what a participant gets. The reasons
-and the commands are in [`docs/versions.md`](../versions.md#how-the-azure-skills-plugin-is-pinned).
+Target state: build sessions use the same plugin pin as participants (tag `v1.2.149`, commit
+`6ba8673946c3571c5b0dcf51fe0422cc26d2ada6`), so what maintainers see matches what a participant gets. The commands
+are in [`docs/versions.md`](../versions.md#how-the-azure-skills-plugin-is-pinned). `KICKOFF_PROMPT.md` is being
+aligned to this route in PR #58; once that lands, follow the same pin path there too.
 
 The Squad session and the M3 dry-run are different sessions. The dry-run uses a clean `COPILOT_HOME` with only the
 pinned plugin, so Squad's agents, skills and `.mcp.json` entries can't reach it.
+
+## Q5 and M3 dry-run checks
+
+- Q5=A (product-owner decision): in VS Code, Azure skills come from the GitHub Copilot for Azure extension
+  (`ms-azuretools.vscode-azure-github-copilot` 1.0.256), not from the pinned Azure Skills plugin v1.2.149 used by
+  Copilot CLI sessions.
+- Any VS Code/CLI behavior difference is an M3 finding, recorded in `docs/facilitator/skill-gap-log.md`, not a merge
+  blocker.
+- M3-02 dry-run check (signed-in session): run `/mcp list` and confirm the Azure MCP server is `connected`.
+
+## `--from-github` evaluation follow-up (Lead decision)
+
+Checked 2026-12-13: `copilot plugin install --help` documents `--from-github` with descriptor and bundle digests, but
+the Azure Skills `v1.2.149` release does not publish a copyable digest-pinned install command. The only published
+one-click install link is marketplace-based.
+
+Decision and ownership:
+- Keep `--plugin-dir` as the primary pinned route for now.
+- Follow-up owner: `functions-migration-engineer` in M3-02 (re-check there and in M8 re-verification).
+- If Azure Skills publishes a digest-pinned command, promote `--from-github` to primary and keep `--plugin-dir` as
+  fallback.
 
 ## Notes
 

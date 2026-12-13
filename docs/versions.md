@@ -8,6 +8,8 @@ Use these versions, or newer ones, and record yours if you differ.
 - **Pin / minimum.** *Pinned* means use exactly this version. *Pinned 24.x* means any 24.x release. *Minimum* means
   this version or newer. Where a Microsoft source states a minimum, the source is linked. Where none does, the
   minimum is the version we verified.
+- **Minimum versions policy (Q6=A).** Minimums use stable releases only. Raise a minimum only when a stable release
+  ships something this lab needs, and record that reason in this file.
 - **Verified.** The version we ran or looked up, and the date (YYYY-MM-DD). "Run" means we ran the check command on
   a workstation. "Listed" means we read it from the official release page or package index. **To verify** means
   nobody has checked it yet, so don't rely on the value.
@@ -29,7 +31,7 @@ Use these versions, or newer ones, and record yours if you differ.
 | Terraform | Pinned 1.17.3 (proposed; the final value goes in `required_version` when the landing-zone Terraform is added) | `terraform version` | 1.17.3 listed, 2026-12-13. **To verify** by running: the verifying workstation had 1.13.5, which is older than the pin | [Terraform releases](https://github.com/hashicorp/terraform/releases) |
 | TFLint | Minimum 0.66.0 | `tflint --version` | 0.66.0, run, 2026-12-13 (latest listed: 0.66.0) | [TFLint releases](https://github.com/terraform-linters/tflint/releases) |
 | Checkov | **To verify** | `checkov --version` | **To verify**: not installed on the verifying workstation | [Checkov releases](https://github.com/bridgecrewio/checkov/releases) |
-| GitHub Copilot CLI | Minimum 1.0.125 (latest stable release as of 2026-12-13) | `copilot --version` | 1.0.126-3, run, 2026-12-13 (pre-release). Stable latest listed: 1.0.125, 2026-12-13 | [Copilot CLI releases](https://github.com/github/copilot-cli/releases), [CLI plugin reference](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-plugin-reference) |
+| GitHub Copilot CLI | Minimum 1.0.125 (latest stable release as of 2026-12-13) | `copilot --version` | 1.0.125, run, 2026-12-13 (`--plugin-dir`, `plugin list`, `/mcp list`, `plugin install --from-github` help). 1.0.126-3, run, 2026-12-13 (pre-release) | [Copilot CLI releases](https://github.com/github/copilot-cli/releases), [CLI plugin reference](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-plugin-reference) |
 | Visual Studio Code | Minimum 1.150.0 | `code --version` | 1.150.0, run, 2026-12-13 (latest listed: 1.150.0) | [VS Code releases](https://github.com/microsoft/vscode/releases) |
 
 ## Visual Studio Code extensions
@@ -90,25 +92,10 @@ MCP server ship in the Azure Skills plugin. The lab uses this version, checked 2
 In this lab, participants use the pinned `--plugin-dir` route below. Use the marketplace route only if your
 organization blocks `--plugin-dir`, and record the plugin version you got.
 
-### Evaluating `copilot plugin install --from-github` as the primary pin
-
-`copilot plugin install --help` in this build documents a verified install route:
-
-```text
-copilot plugin install --from-github <resource@revision> \
-  --descriptor-digest sha256:<...> --bundle-digest sha256:<...>
-```
-
-That route is a stronger pin when a publisher provides the exact command, because Copilot verifies the descriptor and
-bundle digests before install.
-
-Status for Azure Skills (checked 2026-12-13): **To verify**. The `microsoft/azure-skills` release page and release
-notes for `v1.2.149` do not publish a copyable `--from-github ... --descriptor-digest ... --bundle-digest ...`
-command today. Until that is published, use the pinned `--plugin-dir` route below.
-
 ### Pinned route used in this lab (`--plugin-dir`)
 
-Supported shell examples below: bash/zsh (macOS, Linux, Git Bash), PowerShell 7 and cmd.
+Supported shell examples below: bash/zsh (macOS, Linux, Git Bash), PowerShell (PowerShell 7 and Windows PowerShell
+5.1) and cmd.
 
 1. Clone the tag into a short folder outside the lab repository:
 
@@ -118,7 +105,7 @@ Supported shell examples below: bash/zsh (macOS, Linux, Git Bash), PowerShell 7 
    git -C "$HOME/azure-skills-1.2.149" rev-parse HEAD
    ```
 
-   **PowerShell 7**
+   **PowerShell**
    ```powershell
    git clone --depth 1 --branch v1.2.149 https://github.com/microsoft/azure-skills.git "$HOME/azure-skills-1.2.149"
    git -C "$HOME/azure-skills-1.2.149" rev-parse HEAD
@@ -130,7 +117,8 @@ Supported shell examples below: bash/zsh (macOS, Linux, Git Bash), PowerShell 7 
    git -C "%USERPROFILE%\azure-skills-1.2.149" rev-parse HEAD
    ```
 
-   The commit must be `6ba8673946c3571c5b0dcf51fe0422cc26d2ada6`. If it differs, delete the folder and stop.
+   The commit must be `6ba8673946c3571c5b0dcf51fe0422cc26d2ada6`. If it differs, delete the folder, stop, and tell your
+   facilitator.
 
 2. Use a clean Copilot profile and set it every time you start or resume Copilot CLI for this lab.
 
@@ -140,7 +128,7 @@ Supported shell examples below: bash/zsh (macOS, Linux, Git Bash), PowerShell 7 
    export COPILOT_AUTO_UPDATE=false
    ```
 
-   **PowerShell 7**
+   **PowerShell**
    ```powershell
    $env:COPILOT_HOME = "$HOME/.copilot-lab"
    $env:COPILOT_AUTO_UPDATE = "false"
@@ -152,8 +140,11 @@ Supported shell examples below: bash/zsh (macOS, Linux, Git Bash), PowerShell 7 
    set "COPILOT_AUTO_UPDATE=false"
    ```
 
-   Run these commands in each new terminal before `copilot` or `copilot --resume`. For persistent auto-update
-   control, you can also set `/settings autoUpdate false` or start with `copilot --no-auto-update`.
+   Run these commands in each new terminal before `copilot` or `copilot --resume`. A new `COPILOT_HOME` means first
+   use requires sign-in and trusting the lab folder again, and `--resume` only finds sessions created with that same
+   `COPILOT_HOME`. The clean profile also keeps user-level skills in `~/.agents/skills/` out of this lab session.
+   Keep `COPILOT_AUTO_UPDATE=false` (or set `"autoUpdate": false` in that profile's `settings.json`) to stop CLI and
+   marketplace plugin auto-updates. `copilot --no-auto-update` only disables CLI self-update for that launch.
 
 3. Start or resume Copilot CLI with the pinned plugin path every time:
 
@@ -162,7 +153,7 @@ Supported shell examples below: bash/zsh (macOS, Linux, Git Bash), PowerShell 7 
    copilot --plugin-dir "$HOME/azure-skills-1.2.149"
    ```
 
-   **PowerShell 7**
+   **PowerShell**
    ```powershell
    copilot --plugin-dir "$HOME/azure-skills-1.2.149"
    ```
@@ -172,34 +163,83 @@ Supported shell examples below: bash/zsh (macOS, Linux, Git Bash), PowerShell 7 
    copilot --plugin-dir "%USERPROFILE%\azure-skills-1.2.149"
    ```
 
-   Inside the session, run `/mcp reload` then `/mcp list` (or `/mcp get azure`). The `azure` server should appear as
-   `connected`.
+   Resume examples (same `COPILOT_HOME`, same `--plugin-dir`):
+
+   **bash/zsh**
+   ```bash
+   copilot --plugin-dir "$HOME/azure-skills-1.2.149" --resume
+   ```
+
+   **PowerShell**
+   ```powershell
+   copilot --plugin-dir "$HOME/azure-skills-1.2.149" --resume
+   ```
+
+   **cmd**
+   ```cmd
+   copilot --plugin-dir "%USERPROFILE%\azure-skills-1.2.149" --resume
+   ```
+
+   Inside the session, run `/mcp reload` then `/mcp list` (or `/mcp get azure`). In M3-02 (signed-in dry-run), verify
+   `azure` appears as `connected`.
 
 4. If `github.com` is blocked in your network, clone the same commit from your organization's mirror and check the
    hash the same way.
 
+### Marketplace fallback (only if policy blocks `--plugin-dir`)
+
+Use the marketplace route only when your organization blocks `--plugin-dir`. Record the plugin version and source in
+your lab notes.
+
+Interactive session commands:
+
+```copilot
+/plugin marketplace add microsoft/azure-skills
+/plugin install azure@azure-skills
+```
+
+Equivalent shell commands:
+
+```shell
+copilot plugin marketplace add microsoft/azure-skills
+copilot plugin install azure@azure-skills
+```
+
+Then run:
+
+```shell
+copilot mcp reload
+copilot mcp list
+```
+
+Installed files are under:
+- bash/zsh: `$COPILOT_HOME/installed-plugins/azure-skills/azure` (or `~/.copilot/...` if `COPILOT_HOME` is unset)
+- PowerShell: `$env:COPILOT_HOME\installed-plugins\azure-skills\azure` (or `$HOME\.copilot\...` if unset)
+- cmd: `%COPILOT_HOME%\installed-plugins\azure-skills\azure` (or `%USERPROFILE%\.copilot\...` if unset)
+
 ### Check the pinned version
 
-| What | bash/zsh | PowerShell 7 | cmd | Expected |
+| What | bash/zsh | PowerShell | cmd | Expected |
 |---|---|---|---|---|
 | Plugin loaded from folder | `copilot --plugin-dir "$HOME/azure-skills-1.2.149" plugin list` | `copilot --plugin-dir "$HOME/azure-skills-1.2.149" plugin list` | `copilot --plugin-dir "%USERPROFILE%\azure-skills-1.2.149" plugin list` | Exactly one `azure` plugin under "External Plugins (via --plugin-dir)" |
 | Commit | `git -C "$HOME/azure-skills-1.2.149" rev-parse HEAD` | `git -C "$HOME/azure-skills-1.2.149" rev-parse HEAD` | `git -C "%USERPROFILE%\azure-skills-1.2.149" rev-parse HEAD` | `6ba8673946c3571c5b0dcf51fe0422cc26d2ada6` |
 | Plugin version in files | `grep '"version"' "$HOME/azure-skills-1.2.149/.plugin/plugin.json"` | `Select-String '"version"' "$HOME/azure-skills-1.2.149/.plugin/plugin.json"` | `findstr /c:"\"version\"" "%USERPROFILE%\azure-skills-1.2.149\.plugin\plugin.json"` | `"version": "1.2.149"` |
 | Skill versions | `grep -m1 '^  version:' "$HOME/azure-skills-1.2.149/skills/azure-prepare/SKILL.md"` (repeat for the other three skills) | `Select-String -Pattern '^  version:' -Path "$HOME/azure-skills-1.2.149/skills/azure-prepare/SKILL.md" \| Select-Object -First 1` (repeat for the other three skills) | `findstr /b /c:"  version:" "%USERPROFILE%\azure-skills-1.2.149\skills\azure-prepare\SKILL.md"` (repeat for the other three skills) | The skill versions in the table above |
-| Azure MCP server in session | `/mcp list` | `/mcp list` | `/mcp list` | `azure` listed as `connected` |
+| Azure MCP server in session | `/mcp list` | `/mcp list` | `/mcp list` | In M3-02 dry-run (signed in), `azure` listed as `connected` |
 
-If you install from marketplace instead (for policy reasons), `copilot plugin list` shows `azure@azure-skills` and
-the files are under `COPILOT_HOME/installed-plugins/azure-skills/azure` (or `~/.copilot/...` if `COPILOT_HOME` is
-not set). That route is not pinned to a commit, so record the reported version in your lab notes.
+If you install from marketplace instead (for policy reasons), `copilot plugin list` shows `azure@azure-skills`. That
+route is not pinned to a commit, so record the reported version in your lab notes.
 
 ### Visual Studio Code
 
-VS Code gets the Azure skills from the GitHub Copilot for Azure extension, which is versioned separately from the
-plugin above. Pin it as shown in [Visual Studio Code extensions](#visual-studio-code-extensions). Which skill
-versions that extension version contains is **to verify**.
+VS Code gets the Azure skills from the GitHub Copilot for Azure extension (1.0.256), not from plugin 1.2.149, so its
+skill versions can differ from Copilot CLI. The lab accepts this (Q5=A). If VS Code behavior differs from module
+instructions, follow the module, tell your facilitator, and record the difference as an M3 finding in
+`docs/facilitator/skill-gap-log.md` (not a merge blocker).
 
 ## Sources
 
 - [Migrate AWS Lambda workloads to Azure Functions](https://learn.microsoft.com/azure/azure-functions/migration/migrate-aws-lambda-to-azure-functions)
 - [Azure Functions Flex Consumption plan hosting](https://learn.microsoft.com/azure/azure-functions/flex-consumption-plan)
 - [GitHub Copilot CLI plugin reference](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-plugin-reference)
+- [Changing settings with the `/settings` command](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/change-settings)
