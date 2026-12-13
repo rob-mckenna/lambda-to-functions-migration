@@ -128,5 +128,15 @@
     "status": "active",
     "createdAt": "2026-12-13T20:54:40.220Z",
     "updatedAt": "2026-12-13T20:54:40.220Z"
+  },
+  {
+    "id": "fffc5d6b-c644-467b-901c-70ace8700a5c",
+    "class": "DECISION",
+    "loadGuidance": "ALWAYS",
+    "title": "MCP tool gating: new M2 P1 issue #61, blocks first terraform apply",
+    "path": ".squad\\decisions\\inbox\\rob-mckenna-via-copilot-mcp-tool-gating-new-m2-p1-issue-61-blocks-first-terraform-apply-fffc5d6b.md",
+    "status": "active",
+    "createdAt": "2026-12-13T20:57:14.852Z",
+    "updatedAt": "2026-12-13T20:57:14.852Z"
   }
 ]
