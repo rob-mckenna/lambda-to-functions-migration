@@ -1,328 +1,380 @@
 #!/usr/bin/env node
+// preToolUse guard: denies destructive Terraform/OpenTofu, Azure CLI, azd and
+// Azure PowerShell commands (guardrail 9). Dependency-free; see README.md.
 
 const fs = require('node:fs');
+const path = require('node:path');
 
-const CHAIN_TOKENS = new Set([';', '&&', '||', '|', '&']);
-const TERRAFORM_EXECUTABLES = new Set(['terraform', 'terraform.exe', 'tofu', 'tofu.exe']);
+const MAX_DEPTH = 5;
+const MAX_COMMAND_LENGTH = 100000;
+const COMMAND_KEYS = ['command', 'cmd', 'input'];
+const STATEMENT_BREAKS = new Set([';', '&', '|', '(', ')', '{', '}', '<', '>']);
+
+const TERRAFORM_EXES = new Set(['terraform', 'tofu']);
+// Terraform flags that consume the next token when written as `-flag value`.
+const TERRAFORM_VALUE_FLAGS = new Set([
+  'backup', 'state', 'state-out', 'var', 'var-file', 'lock-timeout', 'parallelism', 'target', 'replace',
+]);
+const AZ_VALUE_FLAGS = new Set(['o', 'output', 'subscription', 'query']);
+const AZD_VALUE_FLAGS = new Set(['c', 'cwd', 'e', 'environment', 'trace-log-file', 'trace-log-url']);
 
 function deny(reason) {
   return { deny: true, reason };
 }
 
-function allow() {
-  return { deny: false };
-}
+const ALLOW = Object.freeze({ deny: false });
 
-function stripQuotes(value) {
-  if (typeof value !== 'string' || value.length < 2) {
-    return value;
-  }
-
-  const first = value[0];
-  const last = value[value.length - 1];
-  if ((first === '"' && last === '"') || (first === '\'' && last === '\'') || (first === '`' && last === '`')) {
-    return value.slice(1, -1);
-  }
-
-  return value;
-}
-
-function normalizeToken(token) {
-  return stripQuotes(String(token ?? '')).trim();
-}
-
-function basename(value) {
-  const normalized = value.replace(/^["'`]+|["'`]+$/g, '');
-  const parts = normalized.split(/[\\/]/).filter(Boolean);
-  return (parts.length > 0 ? parts[parts.length - 1] : normalized).toLowerCase();
-}
-
-function isTerraformExecutable(token) {
-  return TERRAFORM_EXECUTABLES.has(basename(token));
-}
-
-function tokenize(command) {
-  if (typeof command !== 'string') {
-    throw new Error('Command is not a string.');
-  }
-
-  const tokens = [];
-  let current = '';
+// Splits a command string into statements of tokens. Statements break on
+// newlines, ; & | ( ) { } < > and (in 'sep' mode) backticks. In 'strip' mode
+// backticks and carets are PowerShell/cmd escapes and are dropped instead.
+// Quotes are removed; a token remembers whether any part of it was quoted.
+function lex(command, stripMode) {
+  const statements = [];
+  let tokens = [];
+  let text = '';
+  let quoted = false;
   let quote = null;
+
+  const endToken = () => {
+    if (text.length > 0) {
+      tokens.push({ text, quoted });
+    }
+    text = '';
+    quoted = false;
+  };
+  const endStatement = () => {
+    endToken();
+    if (tokens.length > 0) {
+      statements.push(tokens);
+    }
+    tokens = [];
+  };
 
   for (let i = 0; i < command.length; i += 1) {
     const ch = command[i];
+    const next = command[i + 1];
 
     if (quote) {
-      if (ch === quote) {
+      if (quote === '"' && ch === '\\' && next === '"') {
+        text += '"';
+        i += 1;
+      } else if (quote === '"' && ch === '`' && next !== undefined && '"`$'.includes(next)) {
+        text += next;
+        i += 1;
+      } else if (ch === quote) {
         quote = null;
       } else {
-        current += ch;
+        text += ch;
       }
       continue;
     }
 
-    if (ch === '\'' || ch === '"' || ch === '`') {
+    const isContinuation = next === '\n' || (next === '\r' && command[i + 2] === '\n');
+    if ((ch === '\\' || (stripMode && (ch === '`' || ch === '^'))) && isContinuation) {
+      i += next === '\r' ? 2 : 1;
+      continue;
+    }
+    if (stripMode && (ch === '`' || ch === '^')) {
+      continue;
+    }
+
+    if (ch === '`') {
+      endStatement();
+    } else if (ch === '\'' || ch === '"') {
+      if (text.endsWith('$')) {
+        text = text.slice(0, -1);
+      }
       quote = ch;
-      continue;
+      quoted = true;
+    } else if (ch === '\n' || ch === '\r' || STATEMENT_BREAKS.has(ch)) {
+      endStatement();
+    } else if (/\s/.test(ch)) {
+      endToken();
+    } else {
+      text += ch;
     }
-
-    if (/\s/.test(ch)) {
-      if (current.length > 0) {
-        tokens.push(current);
-        current = '';
-      }
-      continue;
-    }
-
-    if (ch === '&' || ch === '|') {
-      if (current.length > 0) {
-        tokens.push(current);
-        current = '';
-      }
-      if (command[i + 1] === ch) {
-        tokens.push(ch + ch);
-        i += 1;
-      } else {
-        tokens.push(ch);
-      }
-      continue;
-    }
-
-    if (ch === ';') {
-      if (current.length > 0) {
-        tokens.push(current);
-        current = '';
-      }
-      tokens.push(';');
-      continue;
-    }
-
-    current += ch;
   }
 
   if (quote) {
-    throw new Error('Unterminated quote in command.');
+    throw new Error('unterminated quote');
   }
-
-  if (current.length > 0) {
-    tokens.push(current);
-  }
-
-  return tokens;
+  endStatement();
+  return statements;
 }
 
-function splitSegments(tokens) {
-  const segments = [];
-  let current = [];
+// Executable name as the OS would resolve it: no path, no extension, lowercase.
+function exeName(value) {
+  const last = value.split(/[\\/]/).filter(Boolean).pop() || '';
+  return last.toLowerCase().replace(/\.(exe|cmd|bat|com|ps1|sh)$/, '');
+}
 
-  for (const token of tokens) {
-    if (CHAIN_TOKENS.has(token)) {
-      if (current.length > 0) {
-        segments.push(current);
-        current = [];
+function positionals(args, valueFlags, assumeValue) {
+  const result = [];
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i].text;
+    if (arg.startsWith('-')) {
+      const name = arg.replace(/^-+/, '').split('=')[0].toLowerCase();
+      if (!arg.includes('=') && (assumeValue || valueFlags.has(name))) {
+        i += 1;
       }
       continue;
     }
-    current.push(token);
+    result.push(arg.toLowerCase());
   }
-
-  if (current.length > 0) {
-    segments.push(current);
-  }
-
-  return segments;
+  return result;
 }
 
-function containsDestroyFlag(tokens) {
-  return tokens.some((token) => {
-    const normalized = normalizeToken(token).toLowerCase();
-    return normalized === '-destroy' || normalized === '--destroy';
-  });
+// A flag's value is ambiguous without a full CLI grammar, so check both the
+// "known value flags only" and "every flag takes a value" readings.
+function positionalVariants(args, valueFlags) {
+  return [positionals(args, valueFlags, false), positionals(args, valueFlags, true)];
 }
 
-function findSubcommandIndex(tokens, terraformIndex) {
-  let idx = terraformIndex + 1;
-  while (idx < tokens.length) {
-    const token = normalizeToken(tokens[idx]).toLowerCase();
-    if (!token) {
-      idx += 1;
-      continue;
-    }
-    if (token === '--') {
-      idx += 1;
-      continue;
-    }
-    if (token === '-chdir') {
-      idx += 2;
-      continue;
-    }
-    if (token.startsWith('-')) {
-      idx += 1;
-      continue;
-    }
-    return idx;
-  }
-  return -1;
-}
-
-function hasSavedPlanArgument(tokens, startIndex) {
-  for (let i = startIndex; i < tokens.length; i += 1) {
-    const token = normalizeToken(tokens[i]);
-    if (!token || token === '--') {
-      continue;
-    }
-    if (token.startsWith('-')) {
-      continue;
-    }
-
-    const base = basename(token);
-    if (base === 'tfplan' || base.endsWith('.tfplan')) {
-      return true;
+function evaluateTerraform(args) {
+  for (const { text } of args) {
+    const match = /^--?destroy(?:=(.*))?$/i.exec(text);
+    if (match && !(match[1] !== undefined && /^(false|f|0)$/i.test(match[1]))) {
+      return deny('Blocked Terraform/OpenTofu -destroy flag. Destroying infrastructure is human-only (guardrail 9).');
     }
   }
 
-  return false;
-}
-
-function evaluateTerraformSegment(tokens) {
-  const terraformIndex = tokens.findIndex((token) => isTerraformExecutable(token));
-  if (terraformIndex === -1) {
-    return allow();
+  let subIndex = -1;
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i].text.toLowerCase();
+    if (arg === '-chdir') {
+      i += 1;
+    } else if (!arg.startsWith('-')) {
+      subIndex = i;
+      break;
+    }
+  }
+  if (subIndex === -1) {
+    return ALLOW;
   }
 
-  const trailingTokens = tokens.slice(terraformIndex + 1);
-  if (containsDestroyFlag(trailingTokens)) {
-    return deny('Blocked destructive Terraform/OpenTofu command: destroy flag detected.');
-  }
-
-  const subcommandIndex = findSubcommandIndex(tokens, terraformIndex);
-  if (subcommandIndex === -1) {
-    return allow();
-  }
-
-  const subcommand = normalizeToken(tokens[subcommandIndex]).toLowerCase();
+  const subcommand = args[subIndex].text.toLowerCase();
   if (subcommand === 'destroy') {
-    return deny('Blocked destructive Terraform/OpenTofu command: destroy.');
+    return deny('Blocked Terraform/OpenTofu destroy. Destroying infrastructure is human-only (guardrail 9).');
   }
-
   if (subcommand === 'apply') {
-    const hasPlan = hasSavedPlanArgument(tokens, subcommandIndex + 1);
+    const hasPlan = positionals(args.slice(subIndex + 1), TERRAFORM_VALUE_FLAGS, false).some((p) => {
+      const base = p.split(/[\\/]/).filter(Boolean).pop() || '';
+      return base === 'tfplan' || base.endsWith('.tfplan');
+    });
     if (!hasPlan) {
-      return deny('Blocked Terraform/OpenTofu apply without a saved plan file.');
+      return deny('Blocked Terraform/OpenTofu apply without a saved plan file. Use `terraform plan -out tfplan` then `terraform apply tfplan`.');
+    }
+  }
+  return ALLOW;
+}
+
+function evaluateAz(args) {
+  for (const pos of positionalVariants(args, AZ_VALUE_FLAGS)) {
+    for (let i = 0; i + 1 < pos.length; i += 1) {
+      if (pos[i] === 'group' && pos[i + 1] === 'delete') {
+        return deny('Blocked destructive Azure CLI command: az group delete. Human-only (guardrail 9).');
+      }
+    }
+  }
+  return ALLOW;
+}
+
+function evaluateAzd(args) {
+  for (const pos of positionalVariants(args, AZD_VALUE_FLAGS)) {
+    if (pos[0] === 'down') {
+      return deny('Blocked destructive Azure Developer CLI command: azd down. Human-only (guardrail 9).');
+    }
+  }
+  return ALLOW;
+}
+
+function evaluateStatement(tokens, depth) {
+  for (const token of tokens) {
+    if (token.text.toLowerCase().includes('remove-azresourcegroup')) {
+      return deny('Blocked destructive PowerShell command: Remove-AzResourceGroup. Human-only (guardrail 9).');
+    }
+    // A quoted token with spaces or shell syntax may itself be a command (bash -c "...", $(...)).
+    if (token.quoted && /[\s;&|(){}<>`$]/.test(token.text)) {
+      const nested = evaluateCommand(token.text, depth + 1);
+      if (nested.deny) {
+        return nested;
+      }
     }
   }
 
-  return allow();
-}
-
-function evaluateCommand(command, depth = 0) {
-  if (typeof command !== 'string' || command.trim().length === 0) {
-    return deny('Unable to parse shell command from hook payload.');
-  }
-
-  const rawCommand = command;
-  const lowerCommand = rawCommand.toLowerCase();
-
-  if (/\baz\s+group\s+delete\b/i.test(lowerCommand)) {
-    return deny('Blocked destructive Azure CLI command: az group delete.');
-  }
-  if (/\bazd\s+down\b/i.test(lowerCommand)) {
-    return deny('Blocked destructive Azure Developer CLI command: azd down.');
-  }
-  if (/\bremove-azresourcegroup\b/i.test(lowerCommand)) {
-    return deny('Blocked destructive PowerShell command: Remove-AzResourceGroup.');
-  }
-
-  let tokens;
-  try {
-    tokens = tokenize(rawCommand);
-  } catch (error) {
-    return deny(`Unable to parse shell command: ${error.message}`);
-  }
-
-  const segments = splitSegments(tokens);
-  for (const segment of segments) {
-    const verdict = evaluateTerraformSegment(segment);
+  // Each executable occurrence owns the tokens up to the next one, keeping the scan linear.
+  const exes = tokens.map((token) => (token.text.startsWith('-') ? '' : exeName(token.text)));
+  for (let i = 0; i < tokens.length; i += 1) {
+    if (!TERRAFORM_EXES.has(exes[i]) && exes[i] !== 'az' && exes[i] !== 'azd') {
+      continue;
+    }
+    let end = i + 1;
+    while (end < tokens.length && !(TERRAFORM_EXES.has(exes[end]) || exes[end] === 'az' || exes[end] === 'azd')) {
+      end += 1;
+    }
+    const args = tokens.slice(i + 1, end);
+    let verdict;
+    if (TERRAFORM_EXES.has(exes[i])) {
+      verdict = evaluateTerraform(args);
+    } else if (exes[i] === 'az') {
+      verdict = evaluateAz(args);
+    } else {
+      verdict = evaluateAzd(args);
+    }
     if (verdict.deny) {
       return verdict;
     }
-
-    if (depth < 2) {
-      for (const token of segment) {
-        const nested = normalizeToken(token);
-        if (
-          nested &&
-          nested !== rawCommand &&
-          /\b(terraform|tofu|az|azd|remove-azresourcegroup)\b/i.test(nested)
-        ) {
-          const nestedVerdict = evaluateCommand(nested, depth + 1);
-          if (nestedVerdict.deny) {
-            return nestedVerdict;
-          }
-        }
-      }
-    }
   }
-
-  return allow();
+  return ALLOW;
 }
 
-function extractCommand(payload) {
-  if (!payload || typeof payload !== 'object') {
-    return null;
-  }
-
-  const toolArgs = payload.toolArgs ?? payload.tool_input;
-  if (!toolArgs || typeof toolArgs !== 'object') {
-    return null;
-  }
-
-  const command = toolArgs.command ?? toolArgs.cmd;
-  return typeof command === 'string' ? command : null;
-}
-
-function evaluatePayload(payload) {
-  if (!payload || typeof payload !== 'object') {
-    return deny('Unable to parse hook payload.');
-  }
-
-  const command = extractCommand(payload);
-  if (!command) {
-    return deny('Unable to parse shell command from hook payload.');
-  }
-
-  return evaluateCommand(command);
-}
-
-function emitDeny(reason) {
-  process.stdout.write(
-    JSON.stringify({
-      permissionDecision: 'deny',
-      permissionDecisionReason: reason,
-    }),
+// Used only when the command cannot be parsed: deny if it merely mentions a destructive verb.
+// Per-line keyword checks keep this linear on hostile input.
+function mentionsDestructiveVerb(command) {
+  const text = command.toLowerCase().replace(/[`^"'\\]/g, '');
+  return text.split(/\r?\n/).some(
+    (line) =>
+      (/\b(terraform|tofu)\b/.test(line) && /\bdestroy\b/.test(line)) ||
+      (/\baz\b/.test(line) && /\bgroup\b/.test(line) && /\bdelete\b/.test(line)) ||
+      (/\bazd\b/.test(line) && /\bdown\b/.test(line)) ||
+      line.includes('remove-azresourcegroup'),
   );
 }
 
+function evaluateCommand(command, depth = 0) {
+  if (typeof command !== 'string') {
+    return deny('Unable to parse shell command from hook payload.');
+  }
+
+  const stripped = command.replace(/[`^"'\\]/g, '');
+  if (/tf_cli_args/i.test(stripped)) {
+    return deny('Blocked use of TF_CLI_ARGS*: it can inject -destroy into Terraform/OpenTofu. Not needed in this lab.');
+  }
+
+  if (depth > MAX_DEPTH) {
+    return mentionsDestructiveVerb(command)
+      ? deny('Blocked: command nesting too deep to analyse and it mentions a destructive verb.')
+      : ALLOW;
+  }
+
+  const modes = /[`^]/.test(command) ? [false, true] : [false];
+  for (const stripMode of modes) {
+    let statements;
+    try {
+      statements = lex(command, stripMode);
+    } catch {
+      return mentionsDestructiveVerb(command)
+        ? deny('Blocked: command could not be parsed (unterminated quote) and it mentions a destructive verb.')
+        : ALLOW;
+    }
+    for (const statement of statements) {
+      const verdict = evaluateStatement(statement, depth);
+      if (verdict.deny) {
+        return verdict;
+      }
+    }
+  }
+  return ALLOW;
+}
+
+// toolArgs is typed `unknown` in the hooks reference and may arrive as a JSON string.
+function parseToolArgs(payload) {
+  let args = payload.toolArgs ?? payload.tool_input;
+  if (typeof args === 'string') {
+    try {
+      args = JSON.parse(args);
+    } catch {
+      return null;
+    }
+  }
+  return args && typeof args === 'object' && !Array.isArray(args) ? args : null;
+}
+
+function extractCommands(payload) {
+  if (!payload || typeof payload !== 'object') {
+    return null;
+  }
+  const args = parseToolArgs(payload);
+  if (!args) {
+    return null;
+  }
+
+  const commands = [];
+  for (const key of COMMAND_KEYS) {
+    if (key in args) {
+      if (typeof args[key] !== 'string') {
+        return null;
+      }
+      commands.push(args[key]);
+    }
+  }
+  return commands.length > 0 ? commands : null;
+}
+
+function evaluatePayload(payload) {
+  const commands = extractCommands(payload);
+  if (!commands) {
+    return deny('Unable to parse shell command from hook payload.');
+  }
+  for (const command of commands) {
+    if (command.length > MAX_COMMAND_LENGTH) {
+      return deny('Blocked: command too large to analyse safely. Put the script in a file and review it first.');
+    }
+    const verdict = evaluateCommand(command);
+    if (verdict.deny) {
+      return verdict;
+    }
+  }
+  return ALLOW;
+}
+
+// Opt-in diagnostics for the M0-02 live check. Never affects the verdict.
+function appendLog(payload, verdict) {
+  const target = process.env.DENY_DESTRUCTIVE_LOG;
+  if (!target) {
+    return;
+  }
+  try {
+    const file = /^(1|true)$/i.test(target) ? path.join(__dirname, 'deny-destructive.log') : target;
+    const args = payload && typeof payload === 'object' ? parseToolArgs(payload) : null;
+    const entry = {
+      time: new Date().toISOString(),
+      toolName: payload?.toolName ?? payload?.tool_name ?? null,
+      argKeys: args ? Object.keys(args) : null,
+      verdict: verdict ? (verdict.deny ? 'deny' : 'allow') : 'not-evaluated',
+    };
+    if (verdict?.deny) {
+      entry.reason = verdict.reason;
+    }
+    if (/^(1|true)$/i.test(process.env.DENY_DESTRUCTIVE_LOG_ARGS || '') && args) {
+      entry.args = Object.fromEntries(
+        Object.entries(args).map(([k, v]) => [k, typeof v === 'string' ? v.slice(0, 500) : v]),
+      );
+    }
+    fs.appendFileSync(file, `${JSON.stringify(entry)}\n`);
+  } catch {
+    // Logging must never change the guard's behaviour.
+  }
+}
+
+function emitDeny(reason) {
+  process.stdout.write(JSON.stringify({ permissionDecision: 'deny', permissionDecisionReason: reason }));
+}
+
 function main() {
-  let payloadText = '';
+  const logOnly = process.argv.includes('--log-only');
+
+  let payload = null;
+  let verdict;
   try {
-    payloadText = fs.readFileSync(0, 'utf8');
+    payload = JSON.parse(fs.readFileSync(0, 'utf8'));
+    verdict = evaluatePayload(payload);
   } catch {
-    emitDeny('Unable to read hook payload.');
-    return;
+    verdict = deny('Unable to read or parse hook payload JSON.');
   }
 
-  let payload;
-  try {
-    payload = JSON.parse(payloadText);
-  } catch {
-    emitDeny('Unable to parse hook payload JSON.');
-    return;
-  }
-
-  const verdict = evaluatePayload(payload);
-  if (verdict.deny) {
+  appendLog(payload, logOnly ? null : verdict);
+  if (!logOnly && verdict.deny) {
     emitDeny(verdict.reason);
   }
 }
@@ -334,6 +386,6 @@ if (require.main === module) {
 module.exports = {
   evaluateCommand,
   evaluatePayload,
-  extractCommand,
-  tokenize,
+  extractCommands,
+  lex,
 };
