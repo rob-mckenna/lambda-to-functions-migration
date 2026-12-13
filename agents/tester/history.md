@@ -1,0 +1,13 @@
+# tester — History
+
+## Core Context
+
+- **Role:** Tester / Lab Validator
+- **Joined:** 2026-12-13
+- **Project:** lambda-to-functions-migration — customer-agnostic lab: AWS Lambda (2 Java + 4 Node.js; S3, SQS, SNS, DynamoDB, EventBridge, Secrets Manager, VPC) → Azure Functions Flex Consumption, managed identity, private networking; decision checkpoints D1–D12.
+- **Focus:** `tools/labcheck/`, `tools/e2e/`, `scripts/` (incl. participant-edition build), parity harness, CI gates, M8 walk-through.
+- **PRD:** SQUAD_BOOTSTRAP.md. **Product owner:** Rob McKenna.
+
+## Learnings
+
+<!-- Append new learnings below -->
