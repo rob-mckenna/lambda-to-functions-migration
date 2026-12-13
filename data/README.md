@@ -13,7 +13,7 @@ node data/generate.mjs --seed <n> --records <n> [--out <file>]
 | Option | Default | Meaning |
 |---|---|---|
 | `--seed` | `1` | Integer 0 to 4294967295. Same seed and size always give identical bytes. |
-| `--records` | `100` | Number of detail records, 1 to 1000000. |
+| `--records` | `100` | Number of detail records, 1 to 999999 (larger values are rejected so `REC-nnnnnn` keeps 6 digits and sorts correctly). |
 | `--out` | stdout | Output file (parent folders are created). |
 
 Generated files are not committed. `data/out/` is git-ignored, so write samples there.
@@ -49,6 +49,13 @@ T|10|5|4|1|52435
 
 A valid file has a header `detailCount` equal to the number of detail lines, and trailer counts equal to the
 number of detail lines in total and per action.
+
+- **Parse `unitsTotal` as a 64-bit integer.** Detail `units` average about 5,000, so `unitsTotal` can exceed
+  2^31 − 1 (2,147,483,647) from about 430,000 records (about 5 billion at 999999). Java `Integer.parseInt` fails
+  on such a trailer; use `long`. The same applies to any other summed field.
+- **Do not check ordering or account state across parts.** A CHANGE or CLOSE can reference an account that a NEW
+  opened in another part (and effective dates are random, so a CHANGE can be dated before its NEW). Records are
+  validated independently: the validator must not check ordering or account state across parts.
 
 ### Choices the bootstrap did not specify
 

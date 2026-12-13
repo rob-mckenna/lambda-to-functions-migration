@@ -111,6 +111,22 @@ test('only obviously fake identifiers and synthetic values; fixed timestamps', (
   assert.ok(!/@|https?:|\b\d{9,}\b/.test(text), 'no emails, URLs or long digit runs');
 });
 
+test('the maximum size keeps 6-digit IDs in sort order; one more is rejected', () => {
+  assert.equal(MAX_RECORDS, 999999);
+  const rows = parse(generate({ seed: 42, records: MAX_RECORDS }));
+  const details = rows.filter((r) => r[0] === 'D');
+  assert.equal(details.length, MAX_RECORDS);
+  assert.equal(details[0][1], 'REC-000001');
+  assert.equal(details.at(-1)[1], 'REC-999999');
+  for (const r of details) {
+    assert.match(r[1], /^REC-\d{6}$/);
+    assert.match(r[3], /^ACCT-\d{6}$/);
+  }
+  const ids = details.map((r) => r[1]);
+  assert.deepEqual(ids, [...ids].sort());
+  assert.throws(() => generate({ seed: 42, records: MAX_RECORDS + 1 }), /1 to 999999/);
+});
+
 test('invalid options are rejected', () => {
   for (const options of [
     { seed: -1, records: 10 },

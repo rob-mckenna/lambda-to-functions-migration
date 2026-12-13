@@ -8,7 +8,8 @@ import { parseArgs } from 'node:util';
 
 export const FORMAT_NAME = 'BX-BATCH';
 export const FORMAT_VERSION = '1';
-export const MAX_RECORDS = 1000000;
+// Largest value that still fits the 6-digit REC-nnnnnn recordId, which is also the sort key.
+export const MAX_RECORDS = 999999;
 
 // Fixed epoch: all timestamps derive from the seed, never from the clock.
 const BASE_EPOCH_MS = Date.UTC(2026, 0, 1);
