@@ -28,5 +28,15 @@
     "status": "active",
     "createdAt": "2026-12-13T06:10:00.033Z",
     "updatedAt": "2026-12-13T06:10:00.033Z"
+  },
+  {
+    "id": "ddf4ad75-1eeb-4da1-8973-2303b18d3b25",
+    "class": "DECISION",
+    "loadGuidance": "ALWAYS",
+    "title": "Product-owner decisions on the M0–M3 plan (19 items)",
+    "path": ".squad\\decisions\\inbox\\rob-mckenna-via-copilot-product-owner-decisions-on-the-m0-m3-plan-19-items-ddf4ad75.md",
+    "status": "active",
+    "createdAt": "2026-12-13T06:51:24.639Z",
+    "updatedAt": "2026-12-13T06:51:24.639Z"
   }
 ]
