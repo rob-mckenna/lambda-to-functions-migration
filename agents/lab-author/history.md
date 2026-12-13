@@ -21,3 +21,7 @@
   - (2) Copilot CLI 1.0.126 `/mcp` has no `status` subcommand (`list` shows connected/failed), but the Learn skill page uses `/mcp status`. Verify live.
   - (3) Use `$HOME/...` rather than `~/...` in cross-shell participant commands, because PowerShell doesn't expand `~` for native exes.
   - (4) The hook denies any text that *mentions* a blocked command, so always use `--body-file` / `git commit -F`.
+
+### 2026-12-13 — Re-reviews #58 and #59
+- #58 (b3a0a4e): APPROVE WITH NOTES. B1–B3 and N1–N7 fixed. Notes: L-08 formula ambiguity ("per app"); Q3 az rest delete not named; Q4 (#61, no --yolo while signed in) and Q5 (VS Code extension in M3) not yet reflected; drift with #57 README (pre/post-merge timing, hook-text pass criterion, run_program); KICKOFF marketplace install vs pinned build-session plugin; participant debugging read roles under Q1.
+- #59 (73da358): APPROVE WITH NOTES. Stable 1.0.125 minimum, 3-shell commands, pinned route, /mcp list all fixed. Notes: Q5 plain wording, resume example, clean-profile login/resume behaviour, marketplace fallback commands, move --from-github evaluation to build doc.
