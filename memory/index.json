@@ -188,5 +188,15 @@
     "status": "active",
     "createdAt": "2026-12-13T22:26:02.430Z",
     "updatedAt": "2026-12-13T22:26:02.430Z"
+  },
+  {
+    "id": "eda53323-99ae-4e94-83d5-6b95e207e0a2",
+    "class": "DECISION",
+    "loadGuidance": "ALWAYS",
+    "title": "PR 58 round 2 rejected",
+    "path": ".squad\\decisions\\inbox\\security-identity-reviewer-pr-58-round-2-rejected-eda53323.md",
+    "status": "active",
+    "createdAt": "2026-12-13T23:15:42.161Z",
+    "updatedAt": "2026-12-13T23:15:42.161Z"
   }
 ]
