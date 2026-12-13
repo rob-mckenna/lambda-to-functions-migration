@@ -148,5 +148,15 @@
     "status": "active",
     "createdAt": "2026-12-13T21:06:40.447Z",
     "updatedAt": "2026-12-13T21:06:40.447Z"
+  },
+  {
+    "id": "a5a2d562-886a-4c7a-b1fc-1a338a3f1362",
+    "class": "DECISION",
+    "loadGuidance": "ALWAYS",
+    "title": "Minimum versions must be stable releases (Copilot CLI min 1.0.125)",
+    "path": ".squad\\decisions\\inbox\\rob-mckenna-via-copilot-minimum-versions-must-be-stable-releases-copilot-cli-min-1-0-125-a5a2d562.md",
+    "status": "active",
+    "createdAt": "2026-12-13T21:10:44.145Z",
+    "updatedAt": "2026-12-13T21:10:44.145Z"
   }
 ]
