@@ -18,5 +18,15 @@
     "status": "active",
     "createdAt": "2026-12-13T05:37:02.148Z",
     "updatedAt": "2026-12-13T05:37:02.148Z"
+  },
+  {
+    "id": "38bab2be-de55-4711-8b8e-5ced7e41611d",
+    "class": "DECISION",
+    "loadGuidance": "ALWAYS",
+    "title": "Deviation from §11.1: models for Fact Checker, Rai and Ralph",
+    "path": ".squad\\decisions\\inbox\\rob-mckenna-via-copilot-deviation-from-11-1-models-for-fact-checker-rai-and-ralph-38bab2be.md",
+    "status": "active",
+    "createdAt": "2026-12-13T06:10:00.033Z",
+    "updatedAt": "2026-12-13T06:10:00.033Z"
   }
 ]
