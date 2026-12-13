@@ -6,7 +6,7 @@ const test = require('node:test');
 
 const hookDir = path.resolve(__dirname, '..', '..', '.github', 'hooks');
 const hookScript = path.join(hookDir, 'deny-destructive.cjs');
-const { evaluateCommand, evaluatePayload } = require(hookScript);
+const { evaluateCommand, evaluatePayload, redactValue } = require(hookScript);
 
 function runHook(payload, { env = {}, args = [] } = {}) {
   const input = typeof payload === 'string' ? payload : JSON.stringify(payload);
@@ -136,12 +136,104 @@ const DENIED = {
     'terraform destroy "',
     'az group delete -n \'rg',
   ],
+  'PowerShell call operator and dot-source with a grouped or computed executable': [
+    '&(\'terraform\') destroy',
+    '& ("terraform") destroy',
+    '&(\'az\') group delete -n rg --yes',
+    '& ("az") group delete -n rg --yes',
+    '&(\'azd\') down',
+    '& (\'azd\') down',
+    '&{terraform destroy}',
+    '& { terraform destroy }',
+    '. (\'az\') group delete -n rg',
+    '.(\'az\') group delete -n rg --yes',
+    '. ("terraform") destroy',
+    '& $(Get-Command terraform) destroy',
+    '& $(\'terraform\') destroy',
+    '& (Get-Command az) group delete -n rg --yes',
+    '& ("ter" + "raform") destroy',
+    '& $tf destroy',
+    '& $tf plan -destroy',
+    '& $azd down',
+    '$r = & $tf destroy -auto-approve',
+    'Write-Host hi; & ($t) destroy',
+    '&(\'terraform\') plan -destroy -out tfplan',
+    '&(\'terraform\') apply -auto-approve',
+    'pwsh -Command "& (\'terraform\') destroy"',
+  ],
+  'Bash escapes and adjacent quotes inside the executable': [
+    'terra\\form destroy',
+    'a\\z group delete -n rg --yes',
+    'az\\d down',
+    't\\erraform destroy',
+    '\\terraform destroy',
+    'terra\\\nform destroy',
+    '"terra""form" destroy',
+    '\'terra\'form destroy',
+    'terra"form" destroy',
+    '/usr/bin/terra\\form destroy',
+    'az group d\\elete -n rg',
+    'sudo terra\\form destroy',
+    'bash -c "terra\\form destroy"',
+  ],
+  'Bash dynamically generated command word followed by destructive arguments': [
+    '$(printf terraform) destroy',
+    '$(printf az) group delete -n rg --yes',
+    '$(printf azd) down',
+    '$(echo terraform) plan -destroy',
+    '`echo terraform` destroy',
+    '`echo az` group delete -n rg --yes',
+    '${X:-terraform} destroy',
+    '${AZ:-az} group delete -n rg',
+    '$TF destroy',
+    '$TF plan -destroy=true',
+    '"$TF" destroy',
+    '$AZ --subscription x group delete -n rg',
+    'ter$(echo raform) destroy',
+    'terra${X}form destroy',
+    '{terra,x}form destroy',
+    'FOO=1 $TF destroy',
+    'sudo $TF destroy',
+    'env X=1 $(which terraform) destroy',
+    'echo hi | $TF destroy',
+    'cd infra && $(printf terraform) destroy -auto-approve',
+    'bash -c "$X destroy"',
+    'if true; then $TF destroy; fi',
+    'echo $(echo $(printf terraform) destroy)',
+  ],
   'text that mentions a command is denied (documented false positive)': [
     'echo "terraform destroy"',
   ],
 };
 
 const ALLOWED = [
+  '&(\'terraform\') plan -out tfplan',
+  '& (\'terraform\') apply tfplan',
+  '& $tf plan -out tfplan',
+  '& $python main.py',
+  '$result = & $tool list',
+  '$x = Get-Thing -Direction down',
+  'if ($ok) { Write-Host "going down" }',
+  '. .\\env.ps1',
+  '& .\\script.ps1 -Verbose',
+  '& "C:\\Program Files\\Git\\bin\\git.exe" status',
+  '(Get-Date).ToString()',
+  'cd (Join-Path $PWD infra); terraform plan -out tfplan',
+  'echo $(date) down',
+  'echo $HOME destroy',
+  'X=$(date) ls',
+  'for f in $(ls); do echo $f; done',
+  'git commit -F msg.txt',
+  'git commit -F C:\\temp\\msg.txt',
+  'git commit -m "tidy the $X helper"',
+  'echo "path C:\\x\\y"',
+  'docker compose down',
+  '$(printf terraform) plan -out tfplan',
+  '${X:-terraform} version',
+  'terra\\form version',
+  'a\\z group list',
+  '$AZ group show -n rg',
+  '"terra""form" plan',
   'terraform version',
   'terraform init',
   'terraform plan',
@@ -244,6 +336,9 @@ test('oversized commands are denied and hostile input stays fast', () => {
     'terraform '.repeat(9000),
     '`^"\'(){}$ '.repeat(8000),
     `${'bash -c "'.repeat(30)}terraform destroy`,
+    '$('.repeat(30000),
+    '& ($x) '.repeat(10000),
+    '`$(\'"\\'.repeat(15000),
   ];
   const started = Date.now();
   for (const command of hostile) {
@@ -275,7 +370,7 @@ test('end to end: deny output, allow output, and invalid JSON', () => {
 });
 
 test('logging mode is opt-in, records tool names and arg keys, and never changes the verdict', () => {
-  const logFile = path.join(__dirname, `.deny-destructive-test-${process.pid}.log`);
+  const logFile = path.join(hookDir, `.deny-destructive-test-${process.pid}.log`);
   try {
     runHook(shellPayload('terraform apply tfplan'));
     assert.ok(!fs.existsSync(logFile), 'no log without the env var');
@@ -292,16 +387,68 @@ test('logging mode is opt-in, records tool names and arg keys, and never changes
       ['view', 'not-evaluated'],
     ]);
     assert.deepEqual(entries[0].argKeys, ['shellId', 'input']);
+    assert.deepEqual(entries[0].argTypes, { shellId: 'string', input: 'string' });
+    assert.ok(!('args' in entries[0]));
     assert.ok(!fs.readFileSync(logFile, 'utf8').includes('secret-value'), 'arg values are not logged by default');
 
-    runHook(shellPayload('echo secret-value'), { env: { ...env, DENY_DESTRUCTIVE_LOG_ARGS: '1' } });
-    assert.ok(fs.readFileSync(logFile, 'utf8').includes('secret-value'));
+    runHook(shellPayload('echo plain-value'), { env: { ...env, DENY_DESTRUCTIVE_LOG_ARGS: '1' } });
+    assert.ok(fs.readFileSync(logFile, 'utf8').includes('plain-value'));
 
     assert.equal(
-      runHook(shellPayload('terraform destroy'), { env: { DENY_DESTRUCTIVE_LOG: path.join(__dirname, 'no-such-dir', 'x.log') } }).permissionDecision,
+      runHook(shellPayload('terraform destroy'), { env: { DENY_DESTRUCTIVE_LOG: path.join(hookDir, 'no-such-dir', 'x.log') } }).permissionDecision,
       'deny',
       'an unwritable log must not break the guard',
     );
+  } finally {
+    fs.rmSync(logFile, { force: true });
+  }
+});
+
+test('logging mode refuses paths outside the gitignored hooks directory', () => {
+  const outside = path.join(__dirname, `.deny-destructive-outside-${process.pid}.log`);
+  const wrongExtension = path.join(hookDir, `.deny-destructive-test-${process.pid}.txt`);
+  try {
+    for (const target of [outside, wrongExtension, path.join(hookDir, '..', 'escaped.log')]) {
+      assert.equal(runHook(shellPayload('terraform apply tfplan'), { env: { DENY_DESTRUCTIVE_LOG: target } }), null);
+      assert.ok(!fs.existsSync(target), `must not write ${target}`);
+    }
+    assert.ok(!fs.existsSync(path.join(hookDir, '..', 'escaped.log')));
+  } finally {
+    fs.rmSync(outside, { force: true });
+    fs.rmSync(wrongExtension, { force: true });
+  }
+});
+
+test('logged argument values are redacted recursively', () => {
+  const secrets = ['hunter2', 'abc123token', 'ZmFrZWtleQ==', 'sv-secret', 'ghp_' + 'a'.repeat(30), 'nested-pw', 'bearer-value'];
+  const redacted = JSON.stringify(
+    redactValue({
+      command: `az login --password ${secrets[0]} -p ${secrets[5]}; echo AccountKey=${secrets[2]}; curl -H "Authorization: Bearer ${secrets[6]}"`,
+      input: `export API_TOKEN=${secrets[1]}`,
+      env: { GITHUB_TOKEN: secrets[4], deeper: { list: [{ clientSecret: secrets[3] }, `sig=${secrets[3]}&sv=1`] } },
+      connectionString: 'DefaultEndpointsProtocol=https;AccountKey=xyz',
+      note: secrets[4],
+    }),
+  );
+  for (const secret of secrets) {
+    assert.ok(!redacted.includes(secret), `${secret} leaked: ${redacted}`);
+  }
+  assert.ok(!redacted.includes('xyz'));
+  assert.ok(redacted.includes('[REDACTED]'));
+
+  const plain = redactValue({ command: 'terraform plan -out tfplan', shellId: '1', delay: 5 });
+  assert.deepEqual(plain, { command: 'terraform plan -out tfplan', shellId: '1', delay: 5 });
+});
+
+test('end to end: arg logging redacts secrets inside nested arguments', () => {
+  const logFile = path.join(hookDir, `.deny-destructive-redact-${process.pid}.log`);
+  try {
+    const env = { DENY_DESTRUCTIVE_LOG: logFile, DENY_DESTRUCTIVE_LOG_ARGS: '1' };
+    runHook({ toolName: 'bash', toolArgs: { command: 'echo hi --password hunter2', env: { MY_SECRET: 's3cr3t', nested: { token: 't0k3n' } } } }, { env });
+    const text = fs.readFileSync(logFile, 'utf8');
+    for (const leaked of ['hunter2', 's3cr3t', 't0k3n']) {
+      assert.ok(!text.includes(leaked), `${leaked} leaked: ${text}`);
+    }
   } finally {
     fs.rmSync(logFile, { force: true });
   }

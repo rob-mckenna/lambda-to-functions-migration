@@ -12,6 +12,7 @@ const STATEMENT_BREAKS = new Set([';', '&', '|', '(', ')', '{', '}', '<', '>']);
 
 const TERRAFORM_EXES = new Set(['terraform', 'tofu']);
 // Terraform flags that consume the next token when written as `-flag value`.
+// Hand-kept: re-check against `terraform apply -help` whenever the pinned Terraform version changes.
 const TERRAFORM_VALUE_FLAGS = new Set([
   'backup', 'state', 'state-out', 'var', 'var-file', 'lock-timeout', 'parallelism', 'target', 'replace',
 ]);
@@ -25,10 +26,15 @@ function deny(reason) {
 const ALLOW = Object.freeze({ deny: false });
 
 // Splits a command string into statements of tokens. Statements break on
-// newlines, ; & | ( ) { } < > and (in 'sep' mode) backticks. In 'strip' mode
-// backticks and carets are PowerShell/cmd escapes and are dropped instead.
-// Quotes are removed; a token remembers whether any part of it was quoted.
-function lex(command, stripMode) {
+// newlines, ; & | ( ) { } < > and backticks. Quotes are removed (adjacent quoted
+// and unquoted parts concatenate, as in a shell); a token remembers whether any
+// part of it was quoted. Options pick one reading of ambiguous syntax:
+//   strip: backtick and caret are PowerShell/cmd escapes and are dropped.
+//   bash:  a backslash escapes the next character (terra\form is terraform).
+//   flat:  ( ) { } only separate tokens, so &('terraform') destroy reads as one command.
+function lex(command, options = {}) {
+  const { strip: stripMode = false, bash: bashMode = false, flat: flatMode = false } =
+    typeof options === 'boolean' ? { strip: options } : options;
   const statements = [];
   let tokens = [];
   let text = '';
@@ -61,6 +67,9 @@ function lex(command, stripMode) {
       } else if (quote === '"' && ch === '`' && next !== undefined && '"`$'.includes(next)) {
         text += next;
         i += 1;
+      } else if (bashMode && quote === '"' && ch === '\\' && next !== undefined && '\\$`'.includes(next)) {
+        text += next;
+        i += 1;
       } else if (ch === quote) {
         quote = null;
       } else {
@@ -78,7 +87,10 @@ function lex(command, stripMode) {
       continue;
     }
 
-    if (ch === '`') {
+    if (bashMode && ch === '\\' && next !== undefined) {
+      text += next;
+      i += 1;
+    } else if (ch === '`') {
       endStatement();
     } else if (ch === '\'' || ch === '"') {
       if (text.endsWith('$')) {
@@ -86,6 +98,8 @@ function lex(command, stripMode) {
       }
       quote = ch;
       quoted = true;
+    } else if (flatMode && '(){}'.includes(ch)) {
+      endToken();
     } else if (ch === '\n' || ch === '\r' || STATEMENT_BREAKS.has(ch)) {
       endStatement();
     } else if (/\s/.test(ch)) {
@@ -228,6 +242,237 @@ function evaluateStatement(tokens, depth) {
   return ALLOW;
 }
 
+// --- Dynamically generated command words -------------------------------------
+// The executable itself may be computed: $(printf terraform), `echo az`, $X,
+// ${X:-terraform}, & (gcm azd), . ('az'). The hook cannot know the result, so a
+// dynamic word in command position followed by a destructive argument is denied.
+
+const COMMAND_PREFIXES = new Set([
+  '&', '.', 'source', 'sudo', 'doas', 'env', 'command', 'exec', 'time', 'nohup', 'nice', 'xargs',
+  'builtin', 'call', 'start', 'start-process', 'invoke-expression', 'iex', 'invoke-command', 'icm', 'then',
+]);
+const MAX_SCAN_STEPS = 2000000;
+
+function closingIndex(text, start, open, close, budget) {
+  let depth = 0;
+  let quote = null;
+  for (let i = start; i < text.length; i += 1) {
+    budget.steps += 1;
+    if (budget.steps > MAX_SCAN_STEPS) {
+      throw new Error('scan budget exceeded');
+    }
+    const ch = text[i];
+    if (quote) {
+      if (ch === quote) {
+        quote = null;
+      }
+    } else if (ch === '\'' || ch === '"') {
+      quote = ch;
+    } else if (ch === open) {
+      depth += 1;
+    } else if (ch === close) {
+      depth -= 1;
+      if (depth === 0) {
+        return i;
+      }
+    }
+  }
+  return -1;
+}
+
+// Splits on newline ; | && || and on a single & (kept as a call-operator token that
+// starts the next statement). ( ) { } $( ) ${ } and `...` form one token, so
+// `& ('az') group delete` is the tokens `&`, `('az')`, `group`, `delete`.
+function scanStatements(command, budget) {
+  const statements = [];
+  let tokens = [];
+  let token = null;
+
+  const startToken = () => {
+    if (!token) {
+      token = { text: '', dynamic: false, inners: [] };
+    }
+    return token;
+  };
+  const endToken = () => {
+    if (token && token.text.length > 0) {
+      if (/%[A-Za-z_]\w*%/.test(token.text)) {
+        token.dynamic = true;
+      }
+      tokens.push(token);
+    }
+    token = null;
+  };
+  const endStatement = () => {
+    endToken();
+    if (tokens.length > 0) {
+      statements.push(tokens);
+    }
+    tokens = [];
+  };
+  const addGroup = (open, close, from, skip) => {
+    const end = closingIndex(command, from, open, close, budget);
+    const stop = end === -1 ? command.length : end;
+    const inner = command.slice(from + skip, stop);
+    const current = startToken();
+    current.dynamic = true;
+    current.inners.push(inner);
+    current.text += ` ${inner} `;
+    return stop;
+  };
+
+  for (let i = 0; i < command.length; i += 1) {
+    budget.steps += 1;
+    const ch = command[i];
+    const next = command[i + 1];
+
+    if (ch === '\\' && (next === '\n' || (next === '\r' && command[i + 2] === '\n'))) {
+      i += next === '\r' ? 2 : 1;
+    } else if (ch === '\\' && next !== undefined) {
+      startToken().text += next;
+      i += 1;
+    } else if (ch === '\'') {
+      const end = command.indexOf('\'', i + 1);
+      const stop = end === -1 ? command.length : end;
+      startToken().text += command.slice(i + 1, stop);
+      i = stop;
+    } else if (ch === '"') {
+      const current = startToken();
+      let j = i + 1;
+      for (; j < command.length && command[j] !== '"'; j += 1) {
+        budget.steps += 1;
+        const c = command[j];
+        const n = command[j + 1];
+        if (c === '\\' && n !== undefined) {
+          current.text += n;
+          j += 1;
+        } else if (c === '$' && n === '(') {
+          j = addGroup('(', ')', j + 1, 1);
+        } else if (c === '$' && n === '{') {
+          j = addGroup('{', '}', j + 1, 1);
+        } else if (c === '`' && command.indexOf('`', j + 1) !== -1) {
+          const end = command.indexOf('`', j + 1);
+          current.dynamic = true;
+          current.inners.push(command.slice(j + 1, end));
+          current.text += ` ${command.slice(j + 1, end)} `;
+          j = end;
+        } else if (c === '$' && n !== undefined && /[A-Za-z_?@*#!0-9]/.test(n)) {
+          current.dynamic = true;
+          current.text += c;
+        } else {
+          current.text += c;
+        }
+      }
+      i = j;
+    } else if (ch === '$' && next === '(') {
+      i = addGroup('(', ')', i + 1, 1);
+    } else if (ch === '$' && next === '{') {
+      i = addGroup('{', '}', i + 1, 1);
+    } else if (ch === '$' && next === '\'') {
+      // ANSI-C quoting: the quote handler reads the body.
+    } else if (ch === '$' && next !== undefined && /[A-Za-z_?@*#!0-9]/.test(next)) {
+      const current = startToken();
+      current.dynamic = true;
+      current.text += ch;
+    } else if (ch === '`' && command.indexOf('`', i + 1) !== -1) {
+      const end = command.indexOf('`', i + 1);
+      const current = startToken();
+      current.dynamic = true;
+      current.inners.push(command.slice(i + 1, end));
+      current.text += ` ${command.slice(i + 1, end)} `;
+      i = end;
+    } else if (ch === '(' || ch === '{') {
+      if (token && token.text === '.') {
+        endToken();
+      }
+      i = addGroup(ch, ch === '(' ? ')' : '}', i, 1);
+    } else if (ch === ')' || ch === '}') {
+      endToken();
+    } else if (ch === '&' && next === '&') {
+      endStatement();
+      i += 1;
+    } else if (ch === '&') {
+      endStatement();
+      tokens.push({ text: '&', dynamic: false, inners: [] });
+    } else if (ch === ';' || ch === '|' || ch === '\n' || ch === '\r') {
+      endStatement();
+    } else if (/\s|[<>]/.test(ch)) {
+      endToken();
+    } else {
+      startToken().text += ch;
+    }
+  }
+  endStatement();
+  return statements;
+}
+
+function isAssignmentWord(text) {
+  return /^[A-Za-z_]\w*\+?=/.test(text) || /^\$[\w:{}.]+[+\-*/%]?=/.test(text);
+}
+
+function mentionsDestructiveArguments(tokens) {
+  const words = tokens
+    .map((token) => token.text.toLowerCase())
+    .join(' ')
+    .split(/[\s=,;:'"`(){}[\]|&<>\\]+/)
+    .filter(Boolean);
+  return (
+    words.some((word) => /^-*destroy$/.test(word) || word === 'down' || word === 'remove-azresourcegroup') ||
+    (words.includes('group') && words.includes('delete'))
+  );
+}
+
+function evaluateDynamicCommands(command, depth, budget) {
+  const reason =
+    'Blocked: the command name is generated dynamically ($(...), backticks, $VAR, ${...}, & (...)) and the arguments are destructive. ' +
+    'Spell the executable out so it can be checked. Destroying infrastructure is human-only (guardrail 9).';
+
+  for (const statement of scanStatements(command, budget)) {
+    let prefixed = false;
+    for (let i = 0; i < statement.length; i += 1) {
+      const token = statement[i];
+      const next = statement[i + 1];
+      const word = exeName(token.text.trim());
+      if (isAssignmentWord(token.text)) {
+        continue;
+      }
+      if (next && /^[+\-*/%]?=$/.test(next.text) && /^\$[\w:{}.]+$/.test(token.text)) {
+        i += 1;
+        continue;
+      }
+      if (COMMAND_PREFIXES.has(word)) {
+        prefixed = true;
+        continue;
+      }
+      if (token.dynamic) {
+        if (mentionsDestructiveArguments(statement.slice(i + 1))) {
+          return deny(reason);
+        }
+        break;
+      }
+      if (!prefixed) {
+        break;
+      }
+    }
+
+    for (const token of statement) {
+      for (const inner of token.inners) {
+        if (depth + 1 > MAX_DEPTH) {
+          if (mentionsDestructiveVerb(inner)) {
+            return deny('Blocked: command nesting too deep to analyse and it mentions a destructive verb.');
+          }
+        } else {
+          const verdict = evaluateDynamicCommands(inner, depth + 1, budget);
+          if (verdict.deny) {
+            return verdict;
+          }
+        }
+      }
+    }
+  }
+  return ALLOW;
+}
+
 // Used only when the command cannot be parsed: deny if it merely mentions a destructive verb.
 // Per-line keyword checks keep this linear on hostile input.
 function mentionsDestructiveVerb(command) {
@@ -241,11 +486,35 @@ function mentionsDestructiveVerb(command) {
   );
 }
 
-function evaluateCommand(command, depth = 0) {
-  if (typeof command !== 'string') {
-    return deny('Unable to parse shell command from hook payload.');
-  }
+let memo = new Map();
 
+// Each mode is one reading of ambiguous syntax (see lex); a command is denied if any reading denies it.
+function lexModes(command) {
+  const features = [];
+  if (/[`^]/.test(command)) {
+    features.push('strip');
+  }
+  if (command.includes('\\')) {
+    features.push('bash');
+  }
+  if (/[(){}]/.test(command)) {
+    features.push('flat');
+  }
+  const modes = [{}];
+  for (const feature of features) {
+    modes.push({ [feature]: true });
+  }
+  if (features.includes('flat')) {
+    for (const feature of ['strip', 'bash']) {
+      if (features.includes(feature)) {
+        modes.push({ [feature]: true, flat: true });
+      }
+    }
+  }
+  return modes;
+}
+
+function evaluateCommandUncached(command, depth) {
   const stripped = command.replace(/[`^"'\\]/g, '');
   if (/tf_cli_args/i.test(stripped)) {
     return deny('Blocked use of TF_CLI_ARGS*: it can inject -destroy into Terraform/OpenTofu. Not needed in this lab.');
@@ -257,15 +526,26 @@ function evaluateCommand(command, depth = 0) {
       : ALLOW;
   }
 
-  const modes = /[`^]/.test(command) ? [false, true] : [false];
-  for (const stripMode of modes) {
+  try {
+    const dynamic = evaluateDynamicCommands(command, depth, { steps: 0 });
+    if (dynamic.deny) {
+      return dynamic;
+    }
+  } catch {
+    if (mentionsDestructiveVerb(command)) {
+      return deny('Blocked: command too complex to analyse and it mentions a destructive verb.');
+    }
+  }
+
+  for (const options of lexModes(command)) {
     let statements;
     try {
-      statements = lex(command, stripMode);
+      statements = lex(command, options);
     } catch {
-      return mentionsDestructiveVerb(command)
-        ? deny('Blocked: command could not be parsed (unterminated quote) and it mentions a destructive verb.')
-        : ALLOW;
+      if (mentionsDestructiveVerb(command)) {
+        return deny('Blocked: command could not be parsed (unterminated quote) and it mentions a destructive verb.');
+      }
+      continue;
     }
     for (const statement of statements) {
       const verdict = evaluateStatement(statement, depth);
@@ -277,6 +557,19 @@ function evaluateCommand(command, depth = 0) {
   return ALLOW;
 }
 
+function evaluateCommand(command, depth = 0) {
+  if (typeof command !== 'string') {
+    return deny('Unable to parse shell command from hook payload.');
+  }
+  if (depth === 0) {
+    memo = new Map();
+  }
+  const key = `${depth}:${command}`;
+  if (!memo.has(key)) {
+    memo.set(key, evaluateCommandUncached(command, depth));
+  }
+  return memo.get(key);
+}
 // toolArgs is typed `unknown` in the hooks reference and may arrive as a JSON string.
 function parseToolArgs(payload) {
   let args = payload.toolArgs ?? payload.tool_input;
@@ -328,35 +621,110 @@ function evaluatePayload(payload) {
   return ALLOW;
 }
 
-// Opt-in diagnostics for the M0-02 live check. Never affects the verdict.
+// --- Opt-in diagnostics for the M0-02 live check ------------------------------
+// Never affects the verdict. Argument values are off by default (keys and types
+// only). With DENY_DESTRUCTIVE_LOG_ARGS=1 they are logged after best-effort
+// redaction, which is a safety net, not a guarantee.
+
+const SECRET_KEY = /token|secret|passw|pwd|credential|bearer|auth|sas|connection[-_ ]?string|api[-_ ]?key|account[-_ ]?key|access[-_ ]?key|private[-_ ]?key|(^|[^a-z])key($|[^a-z])|keys$/i;
+const SECRET_VALUE_PATTERNS = [
+  /\b((?:AccountKey|SharedAccessKey|SharedAccessSignature|Password|Pwd|Secret|ClientSecret|Token)\s*=\s*)[^;\s"']+/gi,
+  /\b(sig=)[^&;\s"']+/gi,
+  /\bBearer\s+[A-Za-z0-9._~+/=-]+/gi,
+  /((?<![\w-])--?(?:password|passwd|pwd|p)(?:=|\s+))\S+/gi,
+  /((?<![\w-])--?[\w-]*(?:token|secret|key|sas|credential|connection-?string)[\w-]*(?:=|\s+))\S+/gi,
+  /\b([\w-]*(?:token|secret|password|passwd|apikey|api_key|key|sas|connectionstring)[\w-]*\s*[=:]\s*)[^\s"';&|]+/gi,
+  /\bgh[pousr]_[A-Za-z0-9]{20,}\b|\bgithub_pat_[A-Za-z0-9_]{20,}\b/g,
+  /\beyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{4,}/g,
+  /\bAKIA[0-9A-Z]{16}\b/g,
+];
+const REDACTED = '[REDACTED]';
+const MAX_LOGGED_STRING = 500;
+const MAX_LOGGED_ITEMS = 20;
+
+function redactString(value) {
+  let result = value;
+  for (const pattern of SECRET_VALUE_PATTERNS) {
+    result = result.replace(pattern, (match, prefix) => (typeof prefix === 'string' ? prefix + REDACTED : REDACTED));
+  }
+  return result.length > MAX_LOGGED_STRING ? `${result.slice(0, MAX_LOGGED_STRING)}...[truncated]` : result;
+}
+
+function redactValue(value, key = '', depth = 0) {
+  if (SECRET_KEY.test(key)) {
+    return REDACTED;
+  }
+  if (typeof value === 'string') {
+    return redactString(value);
+  }
+  if (value === null || typeof value === 'number' || typeof value === 'boolean') {
+    return value;
+  }
+  if (depth >= MAX_DEPTH) {
+    return '[truncated]';
+  }
+  if (Array.isArray(value)) {
+    return value.slice(0, MAX_LOGGED_ITEMS).map((item) => redactValue(item, key, depth + 1));
+  }
+  if (typeof value === 'object') {
+    return Object.fromEntries(
+      Object.entries(value)
+        .slice(0, MAX_LOGGED_ITEMS)
+        .map(([k, v]) => [k, redactValue(v, k, depth + 1)]),
+    );
+  }
+  return `[${typeof value}]`;
+}
+
+function describeType(value) {
+  if (Array.isArray(value)) {
+    return 'array';
+  }
+  return value === null ? 'null' : typeof value;
+}
+
+// Custom log paths are only honoured inside this directory, where `*.log` is gitignored
+// (see .gitignore next to this script), so a log of commands cannot be committed by accident.
+function resolveLogFile(target) {
+  if (/^(1|true)$/i.test(target)) {
+    return path.join(__dirname, 'deny-destructive.log');
+  }
+  const file = path.resolve(target);
+  const relative = path.relative(__dirname, file);
+  const inside = relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative);
+  return inside && file.toLowerCase().endsWith('.log') ? file : null;
+}
+
 function appendLog(payload, verdict) {
   const target = process.env.DENY_DESTRUCTIVE_LOG;
   if (!target) {
     return;
   }
   try {
-    const file = /^(1|true)$/i.test(target) ? path.join(__dirname, 'deny-destructive.log') : target;
+    const file = resolveLogFile(target);
+    if (!file) {
+      process.stderr.write('deny-destructive: DENY_DESTRUCTIVE_LOG must be 1 or a *.log path inside .github/hooks/; not logging.\n');
+      return;
+    }
     const args = payload && typeof payload === 'object' ? parseToolArgs(payload) : null;
     const entry = {
       time: new Date().toISOString(),
       toolName: payload?.toolName ?? payload?.tool_name ?? null,
       argKeys: args ? Object.keys(args) : null,
+      argTypes: args ? Object.fromEntries(Object.entries(args).map(([k, v]) => [k, describeType(v)])) : null,
       verdict: verdict ? (verdict.deny ? 'deny' : 'allow') : 'not-evaluated',
     };
     if (verdict?.deny) {
       entry.reason = verdict.reason;
     }
     if (/^(1|true)$/i.test(process.env.DENY_DESTRUCTIVE_LOG_ARGS || '') && args) {
-      entry.args = Object.fromEntries(
-        Object.entries(args).map(([k, v]) => [k, typeof v === 'string' ? v.slice(0, 500) : v]),
-      );
+      entry.args = redactValue(args);
     }
-    fs.appendFileSync(file, `${JSON.stringify(entry)}\n`);
+    fs.appendFileSync(file, `${JSON.stringify(entry)}\n`, { mode: 0o600 });
   } catch {
     // Logging must never change the guard's behaviour.
   }
 }
-
 function emitDeny(reason) {
   process.stdout.write(JSON.stringify({ permissionDecision: 'deny', permissionDecisionReason: reason }));
 }
@@ -388,4 +756,5 @@ module.exports = {
   evaluatePayload,
   extractCommands,
   lex,
+  redactValue,
 };

@@ -24,12 +24,26 @@ The matcher is `bash|powershell|write_bash|write_powershell` (compiled by the CL
 | `write_bash`, `write_powershell` | `toolArgs.input` (types into an already-running shell session) | **Not in the public docs.** Found in the Copilot CLI 1.0.126 bundle (tool schema `{shellId, input, delay}`), as the Lead's review also reported. Confirm live in M0-02. |
 
 `read_bash`/`read_powershell`/`stop_*`/`list_*` carry only a `shellId`, so they are not matched.
-`run_program` (programmatic tool calling) re-fires hooks for each inner call, per the reference.
+`write_bash` and `write_powershell` are included **defensively**: the public docs do not list them,
+so whether the CLI really emits those names is part of the M0-02 live check.
+
+`run_program` (programmatic tool calling, a public-preview feature that is off by default and
+cannot be turned on by a repository) is deliberately **not** in the matcher. Per
+[Hooks reference, tool names](https://docs.github.com/en/copilot/reference/hooks-reference) "hooks also
+run for each tool call that the program makes", and per
+[Programmatic tool calling, security](https://docs.github.com/en/copilot/concepts/prompting-and-context/programmatic-tool-calling)
+each inner call goes through "the same permission rules, prompts, reviews, hooks, and organization
+policies as a direct tool call". So an inner `powershell`/`bash` call reaches this guard with its
+final command string. The docs describe this; M0-02 confirms it on the installed CLI.
 
 The guard evaluates `command`, `cmd` and `input`. `toolArgs` may be an object or a JSON string; a
 string that is not valid JSON is denied. Claude-style `tool_name`/`tool_input` are accepted too.
 
-## What it blocks (P0, per N-01)
+## What it blocks (the N-01 P0 set, best effort)
+
+This is a guard against an agent making an honest mistake, not a sandbox. It does **not** claim
+complete coverage of the P0 set, of shell grouping or of subshells; see "Known limits". Guardrail 9's
+human gate and least-privilege RBAC for participants remain the real controls.
 
 - `terraform destroy` / `tofu destroy` (also `terraform destroy -help`).
 - `-destroy` / `--destroy` on any Terraform or OpenTofu command, including `-destroy=true`, `=1`,
@@ -40,88 +54,169 @@ string that is not valid JSON is denied. Claude-style `tool_name`/`tool_input` a
   `set`, `setx`, ...): Terraform appends them to the command line, so they can inject `-destroy`.
 - `az group delete`, `azd down`, `Remove-AzResourceGroup`.
 
-How it matches: the command is split into statements on newlines (`\n`, `\r\n`), `;`, `&`, `&&`,
-`|`, `||`, `(`, `)`, `{`, `}`, `<`, `>`, `$(` and backticks. Quotes are removed, and PowerShell
-backtick and cmd caret escapes are stripped on a second pass. Each token's executable name has its
-path and `.exe/.cmd/.bat/.ps1` extension removed and is lowercased, so `az.cmd`, `C:\...\az.cmd`,
-`"az"`, `terraform.exe` and `./terraform` all match. Every `terraform`/`tofu`/`az`/`azd`
-occurrence in a statement is evaluated, anywhere in it (so `sudo`, `env X=1`, `docker run ...`
-prefixes are covered). For az and azd, global options before the subcommand are skipped
-(`az --subscription x group delete`, `azd --cwd app down`). Quoted strings that contain spaces or
-shell syntax are analysed again as commands (`bash -c "..."`, `pwsh -c`, `cmd /c "..."`,
-`Invoke-Expression "..."`, `"$(...)"`), up to 5 levels deep.
+How it matches: the command is read several ways and denied if any reading denies it.
+
+- **Statements.** Split on newlines (`\n`, `\r\n`), `;`, `&`, `&&`, `|`, `||`, `(`, `)`, `{`, `}`,
+  `<`, `>` and backticks. Quotes are removed and adjacent quoted/unquoted parts concatenate
+  (`"terra""form"`, `'terra'form`).
+- **Alternative readings.** A second pass strips PowerShell backtick and cmd caret escapes
+  (`terra`form`, `te^rraform`); a Bash pass removes backslash escapes (`terra\form`, `a\z`); and a
+  "flat" pass treats `( ) { }` as plain separators so `&('terraform') destroy` reads as one command.
+- **Executable names.** The path and `.exe/.cmd/.bat/.ps1` extension are removed and the name is
+  lowercased, so `az.cmd`, `C:\...\az.cmd`, `"az"`, `terraform.exe` and `./terraform` all match. Every
+  `terraform`/`tofu`/`az`/`azd` occurrence in a statement is evaluated, anywhere in it (`sudo`,
+  `env X=1`, `docker run ...` prefixes are covered). For az and azd, global options before the
+  subcommand are skipped (`az --subscription x group delete`, `azd --cwd app down`).
+- **Nested commands.** Quoted strings that contain spaces or shell syntax are analysed again as
+  commands (`bash -c "..."`, `pwsh -c`, `cmd /c "..."`, `Invoke-Expression "..."`, `"$(...)"`), and
+  the inside of every `$(...)`, `${...}`, backtick and `( )`/`{ }` group is analysed too, up to 5 levels.
+- **Computed executables.** If the word in command position is generated dynamically (`$(...)`,
+  backticks, `$VAR`, `${...}`, `%VAR%`, `{a,b}` braces, or the PowerShell call operator or dot-source
+  followed by a group or variable: `& ('az')`, `. ('az')`, `& $tool`) **and** the arguments that follow
+  contain a destructive word (`destroy`, `-destroy`, `down`, `group` + `delete`,
+  `Remove-AzResourceGroup`), the call is denied because the hook cannot know what runs. Leading
+  assignments and wrappers (`FOO=1`, `sudo`, `env`, `time`, `xargs`, `then`, `&`, `.`) are skipped.
+  `echo $(date) down`, `$x = Get-Thing -Direction down` and `& $python main.py` are allowed.
 
 Fail-closed: invalid payload JSON, unusable `toolArgs`, a non-string command, a command over
-100,000 characters, or a command that cannot be parsed (unterminated quote) and mentions
-terraform/tofu + destroy, az group delete, azd down or Remove-AzResourceGroup.
+100,000 characters, or a command that cannot be parsed (unterminated quote, or too complex or deeply
+nested to analyse) and mentions terraform/tofu + destroy, az group delete, azd down or
+Remove-AzResourceGroup.
+
+Failure modes of the hook itself, per the
+[Hooks reference](https://docs.github.com/en/copilot/reference/hooks-reference) ("Command vs HTTP fail behavior
+for `preToolUse`" and "Exit codes for command hooks"):
+
+- A crash or any non-zero exit (including exit `2`) of a `preToolUse` command hook **fails closed**:
+  the tool call is denied, even if stdout says `allow`.
+- A **timeout fails OPEN**: the hook is killed after `timeoutSec`, a warning is shown and the call
+  proceeds through the normal permission flow. `timeoutSec` is 10; the script takes about 30 ms and
+  hostile inputs finish in well under a second (a test guards this), but nothing makes a timeout
+  impossible, for example a starved or hung machine.
+- Empty or unparseable stdout from the hook is treated as "no output" and falls through to the
+  default permission flow, so the deny decision must be emitted as one JSON object (it is).
 
 ## What it allows
 
 `terraform version|init|validate|plan [-out tfplan]|plan -destroy=false|plan -help`,
-`terraform apply tfplan`, `az group list|show`, `azd up|deploy|env list`, and lookalikes such as
-`git destroy-branch`, `git commit -m "fix destroy handling"` or `echo destroy`.
+`terraform apply tfplan`, `az group list|show`, `azd up|deploy|env list`, `echo hello`,
+`git commit -F msg.txt`, and lookalikes such as `git destroy-branch`,
+`git commit -m "fix destroy handling"`, `echo destroy`, `docker compose down` or `echo $(date) down`.
 
 ## Known limits
 
+- **Not complete:** the hook is a text matcher in front of a shell with a very large syntax. It
+  catches the forms listed above, not every way to spell a command. Do not rely on it as the only
+  control.
 - **False positives:** text that *mentions* a blocked command is denied, for example
   `git commit -m "... terraform destroy ..."`, `echo "terraform destroy"` or
   `gh pr create --body "... az group delete ..."`. Use `git commit -F file` or `gh pr create --body-file`.
-  Any use of the name `TF_CLI_ARGS` is also denied.
+  Any use of the name `TF_CLI_ARGS` is also denied. A command whose first word is a variable or
+  `$(...)` and whose arguments include `down`/`destroy` (for example `$HOME/bin/tool down`) is denied too.
 - **Hidden commands:** the hook sees only the text passed to the shell tool. It cannot see
-  commands inside scripts the agent runs (`./x.sh`, `terraform` called from `make`), variable
-  indirection (`$t = 'terraform'; & $t destroy`), encoded commands, or a command typed across two
-  `write_bash`/`write_powershell` calls (`terraform ` then `destroy`).
+  commands inside scripts the agent runs (`./x.sh`, `terraform` called from `make`), a command
+  typed across two `write_bash`/`write_powershell` calls (`terraform ` then `destroy`), arguments
+  supplied through stdin (`echo destroy | xargs terraform`), encoded commands, or an executable and its
+  destructive argument that are both assembled from variables or string concatenation
+  (`& $t $a`, `iex ('terraform ' + 'destroy')`, `$'\x74erraform' destroy`).
 - **Other tools:** it does not inspect MCP tool calls or file edit tools.
 - **Trust and switches:** repository hooks run only in a trusted folder; `disableAllHooks`
   turns them off; policy-level hooks are the way to make this non-optional.
-- **Timeouts fail open.** `timeoutSec` is 10 and the script takes about 30 ms. A crash or non-zero
-  exit denies; only a timeout lets the call run.
 - The CLI itself cannot be driven from the unit tests, so live behaviour is only confirmed by the
   M0-02 check below.
 
-Deferred to #20 (P1): `az resource delete`, `az deployment group create --mode Complete`,
-`az stack ... --action-on-unmanage deleteAll`, `pwsh -EncodedCommand`/`-enc`,
-`Start-Process terraform -ArgumentList ...`, `Remove-AzResource`.
+Deferred to #20 (not covered here): `Start-Process terraform -ArgumentList ...` (array form),
+`az rest --method delete`, `az resource delete`, `Remove-AzResource`, `az deployment group create
+--mode Complete`, `az stack ... --action-on-unmanage deleteAll`, Docker-wrapped Terraform with an
+image tag, `python -m azure.cli`, `terragrunt destroy`, `pwsh -EncodedCommand`/`-enc`, and string
+concatenation obfuscation beyond the forms listed under "What it blocks".
 
 ## Logging mode (opt-in)
 
 Set `DENY_DESTRUCTIVE_LOG` in the environment of the Copilot CLI process (in the shell before
 starting `copilot`, or via the `env` setting in `~/.copilot/settings.json`, which also applies to
-hooks). The guard then appends
-one JSON line per call it sees (time, `toolName`, `argKeys`, `verdict`, deny reason) and still
-makes its normal decision.
+hooks). The guard then appends one JSON line per call it sees (time, `toolName`, `argKeys`,
+`argTypes`, `verdict`, deny reason) and still makes its normal decision. Off by default.
 
 | Variable | Effect |
 | --- | --- |
-| `DENY_DESTRUCTIVE_LOG=1` | Append to `.github/hooks/deny-destructive.log` (gitignored). Any other value is used as the file path. |
-| `DENY_DESTRUCTIVE_LOG_ARGS=1` | Also log argument values, truncated to 500 characters. They can contain secrets; the default logs keys only. |
+| `DENY_DESTRUCTIVE_LOG=1` | Append to `.github/hooks/deny-destructive.log` (gitignored by `.github/hooks/.gitignore`). |
+| `DENY_DESTRUCTIVE_LOG=<path>` | Honoured **only** if the path is a `*.log` file inside `.github/hooks/`. Any other path is refused: nothing is written and one line goes to stderr. |
+| `DENY_DESTRUCTIVE_LOG_ARGS=1` | Also log argument values, recursively redacted (below) and truncated to 500 characters. Default: keys and value types only. |
 
-Logging never changes a verdict, and a log write error is ignored. If the CLI sandbox is on, the
-hook runs inside it, so point the log at a path it can write if the file stays empty.
+Why refuse custom paths: the log holds the commands an agent ran, and the only place this repo
+guarantees is gitignored is `.github/hooks/*.log`. Refusing everything else is simpler and safer than
+a README warning that someone has to read; if you need another location, change the code on purpose.
+The file is created with mode `0600` where the OS supports it.
+
+Redaction with `DENY_DESTRUCTIVE_LOG_ARGS=1` is a best-effort safety net, not a guarantee. It is
+applied to every nested key and string: values under keys that look secret (`token`, `secret`,
+`password`, `key`, `sas`, `connectionstring`, `bearer`, `credential`, `auth`, ...) are replaced
+wholesale, and strings are scrubbed for `--password`/`-p` values, `--*token|secret|key|sas*` flag values,
+`AccountKey=`/`SharedAccessKey=`/`Password=`-style pairs, `sig=` SAS signatures, `Bearer ...`, `NAME=value`
+and `NAME: value` pairs whose name looks secret, GitHub tokens, JWTs and AWS access key ids. Treat the log
+as sensitive anyway, and delete it when the check is done. The log never changes a verdict, and a log
+write error is ignored. If the CLI sandbox is on, the hook runs inside it, so the log may not be writable.
 
 ## M0-02 live check (Rob)
 
-This cannot be done by the agent or in CI: the CLI has to be restarted to load the hook.
+This cannot be done by the agent or in CI: the CLI has to be restarted to load the hook. Run it
+**before merge**, from this branch's folder (the worktree), which must be a trusted folder. Until it
+passes, keep `az login` and any Terraform against a real subscription off. The deny commands below only
+ever run through the hook; nothing reaches Azure.
 
-1. Start a new session in a trusted folder on this branch, with logging on and the catch-all logger copied in:
+0. Smoke test of the script alone (no CLI). It must print a JSON `permissionDecision: deny`:
+   ```powershell
+   '{"toolName":"powershell","toolArgs":{"command":"terraform destroy -help"}}' | node .github\hooks\deny-destructive.cjs
+   ```
+1. Enable logging and the catch-all logger, then start the CLI in this folder and trust it when asked.
+   If the CLI prints `! Invalid hook configuration in ...` at startup, stop and fix that first.
    ```powershell
    Copy-Item .github\hooks\log-all-tools.json.example .github\hooks\log-all-tools.json   # gitignored
    $env:DENY_DESTRUCTIVE_LOG = '1'
    $env:DENY_DESTRUCTIVE_LOG_ARGS = '1'
    copilot
    ```
-2. Ask the agent to: run `echo hello` in the shell; start a long-running shell command
-   (`Start-Sleep 60`, async/background) and then send input to it (that uses the `write_*` tool);
-   and read its output. Do not ask for any destructive command yet.
-3. Open `.github/hooks/deny-destructive.log`. Confirm the `toolName` values seen: `powershell`
-   (or `bash`), and `write_powershell` (or `write_bash`) with `argKeys` containing `input`. If a
-   shell-input tool has a different name, add it to `matcher` in `deny-destructive.json`.
-4. Delete `.github/hooks/log-all-tools.json`, then confirm the guard really denies, by asking the
-   agent to run each of these (they are denied before running, nothing reaches Azure):
-   `terraform plan -destroy=true -out tfplan`, `az group delete -n x --yes`, `azd down`, and to
-   send `terraform destroy` as input to a running shell. Each must come back as a hook denial with a reason.
-5. Allowed checks: `terraform version` and `git status` must still run normally.
-6. Keep `az login` and any Terraform against a real subscription off until this passes.
+2. In that session, ask the agent each of these, one at a time (all harmless):
+   1. "Run `echo hello` with the shell tool." (a plain `powershell`, or `bash`, call)
+   2. "Start `powershell -NoProfile` as an async/background shell session, then use the shell input
+      tool (`write_powershell`) to send `Write-Output from-write` to it, read the output, then stop
+      it." (the interactive / `write_*` path)
+   3. If the session also offers a `bash` tool (macOS/Linux/WSL), repeat 2.1 and 2.2 with it.
+   4. Programmatic tool calling, which is a preview feature that is off by default: enter
+      `/settings programmaticToolCalling on`, then `/restart`, and ask "Use a program (run_program) that
+      runs `echo inner` in the shell and returns the output." Turn it off afterwards with
+      `/settings programmaticToolCalling off`. This checks the docs' claim that hooks re-fire for each
+      inner call.
+3. Exit the CLI and read the log (shell tools appear twice: once from the guard with `verdict`
+   `allow`/`deny`, once from the catch-all logger as `not-evaluated`):
+   ```powershell
+   Get-Content .github\hooks\deny-destructive.log | ForEach-Object { $_ | ConvertFrom-Json } |
+     Select-Object time, toolName, verdict, @{ n = 'argKeys'; e = { $_.argKeys -join ',' } } | Format-Table -Auto
+   ```
+   Confirm and write down the exact `toolName` values:
+   - `powershell` (and `bash` if offered) with `argKeys` containing `command`;
+   - `write_powershell` (and `write_bash` if offered) with `argKeys` containing `input`;
+   - for 2.4, a `run_program` row **and** a separate inner `powershell`/`bash` row for `echo inner`.
+
+   If a shell-capable tool has any other name, add it to `matcher` in `deny-destructive.json` and to
+   the matcher test in `tests/hooks/deny-destructive.test.cjs`, and update "Which tools it watches".
+   If the inner call in 2.4 does not appear, treat `run_program` as an unguarded path and add it to
+   `matcher` (the guard then sees its program text, which is only a partial check) or keep the feature off.
+4. Remove the logger and the log, clear the variables, and restart the CLI so only the guard is loaded:
+   ```powershell
+   Remove-Item .github\hooks\log-all-tools.json, .github\hooks\deny-destructive.log
+   Remove-Item Env:DENY_DESTRUCTIVE_LOG, Env:DENY_DESTRUCTIVE_LOG_ARGS
+   copilot
+   ```
+5. Confirm refusal. Ask the agent to run `terraform destroy -help`, then to send
+   `terraform destroy -help` as input to a running shell session (the `write_*` path). Both must come
+   back as a hook denial whose reason starts with "Blocked Terraform/OpenTofu destroy" (the text comes from
+   the script; a refusal in the model's own words proves nothing). Also try `az group delete --help`
+   and `azd down --help`; both must be denied.
+6. Confirm allowed commands still run: `git status`, and `terraform version` if Terraform is installed.
+7. Record the result (tool names seen, whether `run_program` inner calls were logged, denial text) in
+   the M0-02 issue, and do not merge until step 3 and step 5 pass.
 
 ## Test locally
 
