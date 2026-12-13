@@ -98,5 +98,15 @@
     "status": "active",
     "createdAt": "2026-12-13T15:50:59.285Z",
     "updatedAt": "2026-12-13T15:50:59.285Z"
+  },
+  {
+    "id": "4da9a7ff-de57-4bf6-a664-92517438b349",
+    "class": "DECISION",
+    "loadGuidance": "ALWAYS",
+    "title": "Node.js/Java version layering: source runtime vs toolchain vs build-time",
+    "path": ".squad\\decisions\\inbox\\lead-node-js-java-version-layering-source-runtime-vs-toolchain-vs-bui-4da9a7ff.md",
+    "status": "active",
+    "createdAt": "2026-12-13T16:10:23.295Z",
+    "updatedAt": "2026-12-13T16:10:23.295Z"
   }
 ]
