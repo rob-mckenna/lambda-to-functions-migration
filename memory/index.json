@@ -8,5 +8,15 @@
     "status": "active",
     "createdAt": "2026-12-13T05:24:11.713Z",
     "updatedAt": "2026-12-13T05:24:11.713Z"
+  },
+  {
+    "id": "9e10de6b-fa91-4a28-964d-cad037a19ff3",
+    "class": "DECISION",
+    "loadGuidance": "ALWAYS",
+    "title": "Deviation - roster includes Rai and Fact Checker",
+    "path": ".squad\\decisions\\inbox\\rob-mckenna-via-copilot-deviation-roster-includes-rai-and-fact-checker-9e10de6b.md",
+    "status": "active",
+    "createdAt": "2026-12-13T05:37:02.148Z",
+    "updatedAt": "2026-12-13T05:37:02.148Z"
   }
 ]
