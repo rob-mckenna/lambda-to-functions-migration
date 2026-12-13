@@ -18,3 +18,5 @@
 - `squad copilot` writes a Squad section into `.github/copilot-instructions.md` (participant-facing) — never run it in this repo.
 - Flex Consumption max instance count applies per per-function scale group, not per app (affects quota math).
 - L-06 (RBAC Admin on participant RG) conflicts with L-05 shared namespace/account in the shared RG — open question for the product owner.
+
+- 2026-12-13 — Reviewed PRs #54–#57. Learning: review guard hooks by probing them in-process with a table of bypass forms, not just the author's tests. PR #57 let through `-destroy=true`, multi-line commands, `TF_CLI_ARGS*`, `$(…)`, `az.cmd`, and az global flags. The CLI matcher is anchored (`^(?:…)$`), and CLI 1.0.126 also has `write_bash`/`write_powershell` (field `input`), so those tool names have to be matched explicitly. Verdicts: #54 REJECT (with security; reviser tester), #55 and #56 APPROVE WITH NOTES, #57 REJECT (reviser platform-engineer).
