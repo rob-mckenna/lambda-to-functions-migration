@@ -158,5 +158,15 @@
     "status": "active",
     "createdAt": "2026-12-13T21:10:44.145Z",
     "updatedAt": "2026-12-13T21:10:44.145Z"
+  },
+  {
+    "id": "e449d3b9-62d3-4b6b-91fb-427353aeee07",
+    "class": "DECISION",
+    "loadGuidance": "ALWAYS",
+    "title": "G-15 plugin pin: --plugin-dir is the participant route; --from-github is a follow-up",
+    "path": ".squad\\decisions\\inbox\\lead-g-15-plugin-pin-plugin-dir-is-the-participant-route-from-github--e449d3b9.md",
+    "status": "active",
+    "createdAt": "2026-12-13T21:35:23.875Z",
+    "updatedAt": "2026-12-13T21:35:23.875Z"
   }
 ]
