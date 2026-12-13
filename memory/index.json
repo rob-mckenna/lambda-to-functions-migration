@@ -58,5 +58,15 @@
     "status": "active",
     "createdAt": "2026-12-13T07:15:58.342Z",
     "updatedAt": "2026-12-13T07:15:58.342Z"
+  },
+  {
+    "id": "390547d5-15fb-487c-91eb-210659b6bcb8",
+    "class": "DECISION",
+    "loadGuidance": "ALWAYS",
+    "title": "M0-03: bootstrap and kickoff aligned with approved decisions (PR #58)",
+    "path": ".squad\\decisions\\inbox\\lead-m0-03-bootstrap-and-kickoff-aligned-with-approved-decisions-pr-5-390547d5.md",
+    "status": "active",
+    "createdAt": "2026-12-13T07:29:05.450Z",
+    "updatedAt": "2026-12-13T07:29:05.450Z"
   }
 ]
