@@ -23,3 +23,4 @@
 {"timestamp":"2026-12-13T22:26:54.288Z","action":"write","id":"75c5e651-c171-4a19-81de-ea42138efbe3","class":"DECISION","title":"M0-05 layout scaffold: placeholder convention and maintainer-only README block","path":".squad\\decisions\\inbox\\lead-m0-05-layout-scaffold-placeholder-convention-and-maintainer-only-75c5e651.md","reason":"Content is allowed for governed local memory","actor":"lead","provider":"local"}
 {"timestamp":"2026-12-13T22:40:10.350Z","action":"search","reason":"Search returned 2 result(s)"}
 {"timestamp":"2026-12-13T22:41:12.934Z","action":"search","reason":"Search returned 0 result(s)"}
+{"timestamp":"2026-12-13T23:15:57.583Z","action":"write","id":"eda53323-99ae-4e94-83d5-6b95e207e0a2","class":"DECISION","title":"PR 58 round 2 rejected","path":".squad\\decisions\\inbox\\security-identity-reviewer-pr-58-round-2-rejected-eda53323.md","reason":"Content is allowed for governed local memory","actor":"security-identity-reviewer","provider":"local"}
