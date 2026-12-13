@@ -168,5 +168,15 @@
     "status": "active",
     "createdAt": "2026-12-13T21:35:23.875Z",
     "updatedAt": "2026-12-13T21:35:23.875Z"
+  },
+  {
+    "id": "82aa15ba-7854-4739-8741-72b596d40e20",
+    "class": "DECISION",
+    "loadGuidance": "ALWAYS",
+    "title": "#58 fixes: no --yolo after Azure sign-in; Event Grid system-assigned identity; RBAC delegation constrained to app principals",
+    "path": ".squad\\decisions\\inbox\\rob-mckenna-via-copilot-58-fixes-no-yolo-after-azure-sign-in-event-grid-system-assigned--82aa15ba.md",
+    "status": "active",
+    "createdAt": "2026-12-13T22:00:51.632Z",
+    "updatedAt": "2026-12-13T22:00:51.632Z"
   }
 ]
