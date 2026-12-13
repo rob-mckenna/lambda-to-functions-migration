@@ -118,5 +118,15 @@
     "status": "active",
     "createdAt": "2026-12-13T20:33:45.425Z",
     "updatedAt": "2026-12-13T20:33:45.425Z"
+  },
+  {
+    "id": "460a631e-4ecf-489f-b32b-d0c824f05d87",
+    "class": "DECISION",
+    "loadGuidance": "ALWAYS",
+    "title": "#20 scope extended with bypass forms from PR #57 reviews",
+    "path": ".squad\\decisions\\inbox\\rob-mckenna-via-copilot-20-scope-extended-with-bypass-forms-from-pr-57-reviews-460a631e.md",
+    "status": "active",
+    "createdAt": "2026-12-13T20:54:40.220Z",
+    "updatedAt": "2026-12-13T20:54:40.220Z"
   }
 ]
