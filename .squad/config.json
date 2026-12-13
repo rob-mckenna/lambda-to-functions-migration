@@ -1,4 +1,17 @@
 {
   "version": 1,
-  "stateBackend": "two-layer"
+  "stateBackend": "two-layer",
+  "agentModelOverrides": {
+    "lead": "claude-opus-5.5",
+    "lab-author": "claude-opus-5.5",
+    "aws-source-builder": "claude-sonnet-5.5",
+    "functions-migration-engineer": "claude-sonnet-5.5",
+    "platform-engineer": "claude-sonnet-5.5",
+    "security-identity-reviewer": "gpt-5.6-sol",
+    "tester": "gpt-5.3-codex",
+    "scribe": "claude-haiku-5.5",
+    "fact-checker": "gpt-5.6-sol",
+    "rai": "claude-sonnet-5.5",
+    "ralph": "claude-haiku-5.5"
+  }
 }

@@ -1,6 +1,85 @@
 {
-  "universe_usage_history": [],
-  "assignment_cast_snapshots": {},
-  "transaction_id": "849ad9ac-9fea-495d-8869-aaa3054c6652",
-  "registry_revision": 1
+  "assignment_cast_snapshots": {
+    "cli-cast-r2-2026-12-13T05:37:56.972Z": {
+      "created_at": "2026-12-13T05:37:56.972Z",
+      "agents": [
+        "lead"
+      ],
+      "universe": "cli-cast"
+    },
+    "cli-cast-r3-2026-12-13T05:38:15.985Z": {
+      "created_at": "2026-12-13T05:38:15.985Z",
+      "agents": [
+        "aws-source-builder"
+      ],
+      "universe": "cli-cast"
+    },
+    "cli-cast-r4-2026-12-13T05:38:20.080Z": {
+      "created_at": "2026-12-13T05:38:20.080Z",
+      "agents": [
+        "platform-engineer"
+      ],
+      "universe": "cli-cast"
+    },
+    "cli-cast-r5-2026-12-13T05:38:23.442Z": {
+      "created_at": "2026-12-13T05:38:23.442Z",
+      "agents": [
+        "security-identity-reviewer"
+      ],
+      "universe": "cli-cast"
+    },
+    "cli-cast-r6-2026-12-13T05:38:27.113Z": {
+      "created_at": "2026-12-13T05:38:27.113Z",
+      "agents": [
+        "lab-author"
+      ],
+      "universe": "cli-cast"
+    },
+    "cli-cast-r7-2026-12-13T05:38:31.326Z": {
+      "created_at": "2026-12-13T05:38:31.326Z",
+      "agents": [
+        "tester"
+      ],
+      "universe": "cli-cast"
+    },
+    "cli-cast-r8-2026-12-13T05:39:45.735Z": {
+      "created_at": "2026-12-13T05:39:45.735Z",
+      "agents": [
+        "functions-migration-engineer"
+      ],
+      "universe": "cli-cast"
+    }
+  },
+  "universe_usage_history": [
+    {
+      "universe": "cli-cast",
+      "used_at": "2026-12-13T05:37:56.972Z"
+    },
+    {
+      "universe": "cli-cast",
+      "used_at": "2026-12-13T05:38:15.985Z"
+    },
+    {
+      "universe": "cli-cast",
+      "used_at": "2026-12-13T05:38:20.080Z"
+    },
+    {
+      "universe": "cli-cast",
+      "used_at": "2026-12-13T05:38:23.442Z"
+    },
+    {
+      "universe": "cli-cast",
+      "used_at": "2026-12-13T05:38:27.113Z"
+    },
+    {
+      "universe": "cli-cast",
+      "used_at": "2026-12-13T05:38:31.326Z"
+    },
+    {
+      "universe": "cli-cast",
+      "used_at": "2026-12-13T05:39:45.735Z"
+    }
+  ],
+  "transaction_id": "3cfa4c05-1a4b-4aae-bde8-36d72bab0c6b",
+  "registry_revision": 8
 }

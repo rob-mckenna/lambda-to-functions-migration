@@ -1,8 +1,72 @@
 {
   "schema": "squad-agent-provenance/v1",
   "schema_version": 1,
-  "revision": 1,
-  "generated_at": "1970-01-01T00:00:00.000Z",
-  "agents": {},
-  "transaction_id": "849ad9ac-9fea-495d-8869-aaa3054c6652"
+  "revision": 8,
+  "generated_at": "2026-12-13T05:39:45.735Z",
+  "agents": {
+    "lead": {
+      "display_name": "lead",
+      "persistent_name": "lead",
+      "role": "Lead / Architect",
+      "universe": "cli-cast",
+      "status": "active",
+      "created_at": "2026-12-13T05:37:56.972Z",
+      "updated_at": "2026-12-13T05:37:56.972Z"
+    },
+    "aws-source-builder": {
+      "display_name": "aws-source-builder",
+      "persistent_name": "aws-source-builder",
+      "role": "Backend Developer",
+      "universe": "cli-cast",
+      "status": "active",
+      "created_at": "2026-12-13T05:38:15.985Z",
+      "updated_at": "2026-12-13T05:38:15.985Z"
+    },
+    "platform-engineer": {
+      "display_name": "platform-engineer",
+      "persistent_name": "platform-engineer",
+      "role": "DevOps Engineer",
+      "universe": "cli-cast",
+      "status": "active",
+      "created_at": "2026-12-13T05:38:20.080Z",
+      "updated_at": "2026-12-13T05:38:20.080Z"
+    },
+    "security-identity-reviewer": {
+      "display_name": "security-identity-reviewer",
+      "persistent_name": "security-identity-reviewer",
+      "role": "Security Engineer",
+      "universe": "cli-cast",
+      "status": "active",
+      "created_at": "2026-12-13T05:38:23.442Z",
+      "updated_at": "2026-12-13T05:38:23.442Z"
+    },
+    "lab-author": {
+      "display_name": "lab-author",
+      "persistent_name": "lab-author",
+      "role": "Technical Writer",
+      "universe": "cli-cast",
+      "status": "active",
+      "created_at": "2026-12-13T05:38:27.113Z",
+      "updated_at": "2026-12-13T05:38:27.113Z"
+    },
+    "tester": {
+      "display_name": "tester",
+      "persistent_name": "tester",
+      "role": "Test Engineer",
+      "universe": "cli-cast",
+      "status": "active",
+      "created_at": "2026-12-13T05:38:31.326Z",
+      "updated_at": "2026-12-13T05:38:31.326Z"
+    },
+    "functions-migration-engineer": {
+      "display_name": "functions-migration-engineer",
+      "persistent_name": "functions-migration-engineer",
+      "role": "Full-Stack Developer",
+      "universe": "cli-cast",
+      "status": "active",
+      "created_at": "2026-12-13T05:39:45.735Z",
+      "updated_at": "2026-12-13T05:39:45.735Z"
+    }
+  },
+  "transaction_id": "3cfa4c05-1a4b-4aae-bde8-36d72bab0c6b"
 }
