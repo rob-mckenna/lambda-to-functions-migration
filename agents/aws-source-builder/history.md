@@ -23,3 +23,8 @@
 - WSL Ubuntu has Node 18 only; `node --test` there is a handy negative check.
 
 - 2026-12-13 PR #55 (issue #10): applied review notes F1 (cap MAX_RECORDS at 999999 to keep REC-nnnnnn width and golden hash), F2 and F4 (README: 64-bit unitsTotal; no cross-part ordering or account-state checks). Learning: prefer tightening the cap over widening ID padding when a golden hash is frozen. Commit 521aef0.
+
+## 2026-12-13 — Revisions under lockout (#54, #56)
+- .gitignore: anchor repo-root-only secret basenames (`/settings.xml`) — an unanchored basename hides legitimate .github/.squad/docs files. Always probe must-track paths with `git check-ignore -v --no-index`; `!` rule in output = trackable.
+- Docs/examples must never show typed token values; use CI/secret manager or masked prompts (bash `read -rsp`, pwsh7 `Read-Host -MaskInput`, PS5.1 `-AsSecureString`).
+- In PowerShell, pass multi-line commit messages with multiple `-m`; `git commit -F - @'..'@` does not pipe. Escape `$` in double-quoted -m strings.
