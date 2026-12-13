@@ -14,3 +14,4 @@
 <!-- Append new learnings below -->
 
 - **2026-12-13 — PR #54 hygiene review:** Reject when `.gitignore` leaves realistic secret-bearing Terraform JSON tfvars/crash/plan artifacts, package-manager credentials, Maven settings, private keys, or `.aws/`/`.azure/` committable. Verify examples, lockfiles, and Squad metadata remain trackable.
+2026-12-13: Reviewed PRs #54, #56, and #57. Rejected #54 because unanchored `settings.xml` hides repository-owned paths; rejected #56 because token-assignment examples can enter shell history; rejected #57 for PowerShell grouped-call and Bash escape/substitution bypasses plus incomplete live tool-name verification. Hook tests passed 17/17; malformed/oversized/unknown inputs fail closed, while host timeouts fail open.
