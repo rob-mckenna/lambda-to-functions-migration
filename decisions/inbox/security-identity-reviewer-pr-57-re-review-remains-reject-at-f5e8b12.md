@@ -1,0 +1,5 @@
+### 2026-12-13T21-32-51: PR #57 re-review remains REJECT at f5e8b12
+**By:** security-identity-reviewer
+**What:** PR #57 re-review remains REJECT at f5e8b12
+**References:** PR #57, Issue #1, Issue #20, Issue #61, SQUAD_BOOTSTRAP.md guardrail 9
+**Why:** Rejected PR #57 at head f5e8b12 after 23/23 tests passed. Blocking gaps remain: computed destructive subcommands/verbs are allowed (for example runtime-expanded Terraform, az group, and azd arguments); cmd /v:on delayed-expansion computed executable is allowed; and xargs can supply the P0 subcommand through stdin. Low finding: lexical log-path confinement follows junctions/hard links outside .github/hooks. The README M0-02 live procedure is adequate as Rob's required pre-merge gate for actual tool names and run_program inner-hook behavior. Q3 deferred #20 items remain non-findings; prioritize Start-Process array and tagged Docker forms. Review comment: https://github.com/rob-mckenna/lambda-to-functions-migration/pull/57#issuecomment-7680769660. Strict lockout: functions-migration-engineer cannot revise again; assign a different implementation agent.
