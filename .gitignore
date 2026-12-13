@@ -20,11 +20,28 @@
 *.tfstate
 *.tfstate.*
 .terraform/
+.terraformrc
+terraform.rc
 tfplan
 *.tfplan
+plan.out
+*.plan
 *.tfvars
+*.tfvars.json
+*.auto.tfvars
+*.auto.tfvars.json
 !*.tfvars.example
 crash.log
+crash.*.log
+# Credentials and private key material
+.npmrc
+settings.xml
+.mvn/settings.xml
+*.pem
+*.key
+*.pfx
+.aws/
+.azure/
 # Azure Functions local settings
 local.settings.json
 # Environment files
