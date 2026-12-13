@@ -76,6 +76,10 @@ with Terraform and GitHub Actions, with a central platform team that owns the Az
    branch names, decisions or test data. The product owner keeps a private denylist in the `LAB_DENYLIST`
    GitHub Actions secret; `scripts/check-agnostic` runs in CI and fails on any denylist hit and on generic
    patterns (email addresses, GUIDs outside documented placeholders, `*.sharepoint.com`, internal host names).
+   On this repository it skips `.squad/**` and Squad's own skills and templates; it scans the participant edition
+   (§10) in full. The only allowlisted matches are the pattern definitions in this file and in the script,
+   `example.com`, the all-zeros GUID, the Copilot noreply commit trailer, `Copilot-Session` UUID commit trailers
+   and the copyright line in `LICENSE` (N-06).
    Never write a denylist term into the repo, not even in a test. Customer-specific work (Module 8, real
    inventories, real ADRs) happens in the customer's own fork or repository, never upstream.
 2. **Public sources only.** Cite Microsoft Learn, GitHub Docs, AWS documentation and public repositories. No
@@ -87,8 +91,8 @@ with Terraform and GitHub Actions, with a central platform team that owns the Az
    `azure-validate` → `azure-deploy`. Where the skill's output conflicts with a decision card or the standards
    skill, the lab teaches the fix as a visible step and logs it in `docs/facilitator/skill-gap-log.md`. Never
    pre-shape the source code so the skill looks better than it is.
-5. **`aws/` is frozen after M1** (tag `aws-source-v1`). A change needs an ADR, product-owner approval, a green
-   characterization run and regenerated checkpoints.
+5. **`aws/` is frozen after M1** (tag `aws-source-v1`). A change needs a maintainer ADR (`docs/architecture/adr/`,
+   N-02), product-owner approval, a green characterization run and regenerated checkpoints.
 6. **`main` contains no Azure Functions code.** The reference solution lives on the `solution` branch and the
    catch-up states on `checkpoint/module-<n>` branches; otherwise the skill's assessment would see the answer.
 7. **Keyless and private target state.** Managed identity for every Azure-to-Azure call; storage
@@ -109,16 +113,36 @@ with Terraform and GitHub Actions, with a central platform team that owns the Az
    - **stop and ask the human** if the plan destroys or replaces anything, touches anything outside the lab
      resource groups, or changes names, SKUs or network posture.
 
-   No ad hoc `az`, portal or MCP changes (no drift). **Human only:** `terraform destroy`, `az group delete`,
-   deleting role assignments outside Terraform, creating Entra app registrations, tenant-wide settings and
-   anything outside the sandbox subscription.
+   No ad hoc `az`, portal or MCP changes (no drift). **Human only:** `terraform destroy`, `az group delete` (and
+   equivalents such as `azd down` and `Remove-AzResourceGroup`), deleting role assignments outside Terraform,
+   creating Entra app registrations, tenant-wide settings and anything outside the sandbox subscription.
+
+   **Enforcement (build time).** A repository `preToolUse` hook in `.github/hooks/` (N-01) checks every shell
+   command an agent runs in Copilot CLI and refuses: `terraform destroy`; `-destroy` or `--destroy` on any
+   `terraform` or `tofu` subcommand, including `plan -destroy`; `terraform apply` without a saved plan file;
+   `az group delete`; `azd down`; and `Remove-AzResourceGroup`. It fails closed: a call it can't parse is
+   refused, and Copilot CLI refuses the call when a `preToolUse` hook fails. It is a seatbelt, not a sandbox:
+   - it runs only in a trusted folder, and the `disableAllHooks` setting (or listing it in `disabledHooks`)
+     turns it off;
+   - a hook that times out lets the call run;
+   - it sees only the command line of shell tool calls, not the commands inside a script that command runs,
+     Azure MCP tool calls or the portal — this guardrail alone governs those.
+
+   Copilot CLI's `--deny-tool` flag can't do this job: shell rules match a command plus only its first
+   subcommand, and only for tools the CLI recognizes, so `shell(az group delete)` never matches, and
+   `shell(terraform destroy)` did not stop `terraform destroy -help` in a test on Copilot CLI 1.0.126.
+   Nobody signs in to Azure in a squad session until the product owner has checked the hook in a live session
+   (KICKOFF_PROMPT.md §1, step 5). The hook is build-time tooling and is removed from the participant edition
+   (§10).
 10. **Docs before code.** Verify every SDK call, binding setting, Terraform resource, API version and runtime
     version with the Microsoft Learn MCP server or the Terraform registry before using it, and put the source
     URL in the PR. Anything verified more than 30 days before release is re-verified in M8.
-11. **Pinned, recorded versions.** `docs/versions.md` records, with the date verified: Copilot CLI, Squad, the
-    Azure Skills plugin (and the `azure-cloud-migrate` and `azure-prepare` versions from their `SKILL.md`
-    metadata), Azure CLI, Azure Developer CLI, Azure Functions Core Tools, Terraform and providers, Node.js,
-    Java, Maven, the Functions extension bundle and every SDK. Lockfiles are committed.
+11. **Pinned, recorded versions.** `docs/versions.md` records the participant toolchain, with the date verified:
+    Copilot CLI, the Azure Skills plugin (and the `azure-cloud-migrate` and `azure-prepare` versions from their
+    `SKILL.md` metadata), Azure CLI, Azure Developer CLI, Azure Functions Core Tools, Terraform and providers,
+    Node.js, Java, Maven, the Functions extension bundle and every SDK. Build-time tools used only to build the
+    lab (Squad and anything like it) are recorded the same way in `docs/build/versions-build.md`, which the
+    participant edition excludes (N-10). Lockfiles are committed.
 12. **Restricted package feeds are first-class.** Nothing hard-codes a public registry. Ship `.npmrc.example`
     and `maven-settings.example.xml`. Lab tooling (`labcheck`, the data generator, the inventory tool) uses
     Node.js built-ins only — no third-party packages.
@@ -136,13 +160,14 @@ with Terraform and GitHub Actions, with a central platform team that owns the Az
 ```text
 lambda-to-functions-migration/
 ├── README.md                          # what this is, who it is for, quick starts (participant, facilitator)
+├── LICENSE                            # MIT (L-10)
 ├── SQUAD_BOOTSTRAP.md                 # this file (build time; excluded from the participant edition)
 ├── KICKOFF_PROMPT.md                  # squad prompts (build time; excluded from the participant edition)
 ├── aws/                               # the source estate — frozen after M1 (tag aws-source-v1)
 │   ├── template.yaml                  # AWS SAM: six functions, buckets, queues, topic, tables, secret, schedule
 │   ├── functions/<function-name>/     # one folder per Lambda (see §4.2)
 │   ├── events/                        # sample events per function
-│   ├── terraform/                     # optional equivalent definition (P1; see L-09)
+│   ├── terraform/                     # equivalent definition (P1, built in M1; never deployed; L-09)
 │   └── README.md                      # estate map (Mermaid), how to run the tests offline
 ├── data/                              # deterministic synthetic batch files + generator (Node.js built-ins)
 ├── tests/
@@ -152,10 +177,14 @@ lambda-to-functions-migration/
 ├── docs/
 │   ├── lab/                           # participant modules 0–8, prompt cookbook (CLI + VS Code), KQL pack
 │   ├── decisions/cards/               # D1–D12 decision cards
-│   ├── decisions/adr-template.md
-│   ├── facilitator/                   # guide, environment runbook, troubleshooting, cost, dry-run log, skill-gap log
+│   ├── decisions/adr-template.md      # participants write their ADRs next to it (§7)
+│   ├── facilitator/                   # guide, environment runbook, troubleshooting, cost, dry-run log,
+│   │                                  #   skill-gap log, reference inventory (N-02)
 │   ├── architecture/                  # AWS current state, Azure target, RBAC matrix, network diagram (Mermaid)
-│   ├── versions.md
+│   ├── architecture/adr/              # maintainer ADRs, NNNN-<slug>.md (N-02; not the participants' ADRs)
+│   ├── build/                         # build-time notes, e.g. versions-build.md (N-10; excluded from the
+│   │                                  #   participant edition)
+│   ├── versions.md                    # participant toolchain only (guardrail 11)
 │   └── customize.md                   # how an organization adapts the lab
 ├── infra/landing-zone/                # Terraform: facilitator-run private sandbox landing zone (§6)
 ├── tools/
@@ -169,6 +198,8 @@ lambda-to-functions-migration/
 │   ├── skills/functions-migration-standards/   # SKILL.md + references/
 │   ├── prompts/                       # reusable prompt files (VS Code)
 │   ├── ISSUE_TEMPLATE/lambda-migration.yml
+│   ├── hooks/                         # destructive-command guard for squad sessions (guardrail 9; build time;
+│   │                                  #   excluded from the participant edition)
 │   └── workflows/                     # CI for this repo (the reference deploy workflow lives on `solution`)
 ├── .devcontainer/devcontainer.json
 ├── .mcp.json                          # shared MCP servers (§14)
@@ -467,7 +498,7 @@ memory quota for the cohort size), cost drivers, onboarding a participant and hu
 
 | Card | Question | Reference starting position | Module |
 |---|---|---|---|
-| D1 Hosting | Which plan and instance settings? | Flex Consumption; 2,048 MB instances; no always-ready instances in the lab; a maximum instance count per app to protect downstream services (no per-function reserved concurrency) | 3 |
+| D1 Hosting | Which plan and instance settings? | Flex Consumption; 2,048 MB instances; no always-ready instances in the lab; a maximum instance count to protect downstream services (5 in the lab, L-08; no per-function reserved concurrency) | 3 |
 | D2 Grouping | How do functions map to apps? | One app per workflow per language; split out a function whose scale limit, identity or secret boundary, or egress differs (`func-bx-notify`) | 3 |
 | D3 Queues | SQS → Storage queues or Service Bus? | Service Bus Premium (private endpoints, dead-lettering, sessions, duplicate detection); per-message settlement replaces the partial batch response | 3 |
 | D4 Pub/sub | SNS → Event Grid or Service Bus topics? | Service Bus topic with filtered subscriptions; subscriptions replace the SNS → SQS fan-out queues | 3 |
@@ -560,10 +591,10 @@ Order: **M0 → (M1 ∥ M2) → M3 → (M4 ∥ M5 draft) → (M6 ∥ M7) → M8*
 
 | # | Milestone | Owners | Done when |
 |---|---|---|---|
-| M0 | Scaffold, standards and CI | Lead, Tester, Platform Engineer | Layout per §3; README skeleton; CI green (Node.js and Java test stubs, markdown lint, link check, `check-agnostic`, Terraform fmt/validate); `.gitignore`, `.gitattributes` and `.editorconfig` (LF line endings; CRLF only for `*.cmd` and `*.bat`), `.npmrc.example`, `maven-settings.example.xml`; devcontainer builds; `docs/versions.md` populated; data generator deterministic (same seed → same hash); naming ADR (Azure abbreviations, prefixes) |
-| M1 | AWS source estate | AWS Source Builder | Six functions per §4.2 with every hazard in §4.4; SAM template passes `sam validate --lint` (or `cfn-lint`); every scenario's characterization tests pass offline; golden files committed with their schema; `aws/README.md` with the diagram; reference inventory scored with the rubric; Lead approves realism; product owner approves → tag `aws-source-v1` |
+| M0 | Scaffold, standards and CI | Lead, Tester, Platform Engineer, AWS Source Builder (`data/` and the test stubs, N-03) | Layout per §3; README skeleton; destructive-command hook in `.github/hooks/` with tests, checked by the product owner in a live session (guardrail 9); CI green (Node.js and Java test stubs, markdown lint, link check, `check-agnostic`, Terraform fmt/validate); `.gitignore`, `.gitattributes` and `.editorconfig` (LF line endings; CRLF only for `*.cmd` and `*.bat`), `.npmrc.example`, `maven-settings.example.xml`; devcontainer builds; `docs/versions.md` populated; data generator deterministic (same seed → same hash); naming ADR (Azure abbreviations, prefixes) in `docs/architecture/adr/` |
+| M1 | AWS source estate | AWS Source Builder | Six functions per §4.2 with every hazard in §4.4; SAM template passes `sam validate --lint` (or `cfn-lint`); `aws/terraform/` passes `terraform validate` (L-09); every scenario's characterization tests pass offline; golden files committed with their schema; `aws/README.md` with the diagram; reference inventory (`docs/facilitator/reference-inventory.md`, N-02) scored with the rubric; Lead approves realism; product owner approves → tag `aws-source-v1` |
 | M2 | Sandbox landing zone | Platform Engineer, Security & Identity Reviewer | §6 "Done when" |
-| M3 | Skill dry-run and gap analysis | Product owner (drives), Functions Migration Engineer (analyses) | Participant path run twice from clean clones of `main` built as a participant edition (below), in a separate, non-Squad Copilot session with the pinned plugin — whole-repo and per-function workspace variants, Copilot CLI and VS Code; artifacts on `dry-run/<date>`; `docs/facilitator/skill-dry-run.md` (steps, prompts, timings, run-to-run variance); `skill-gap-log.md` confirms or refutes every hypothesis in §13 with evidence; L-01 to L-04 and L-09 decided; resulting lab changes logged as ADRs |
+| M3 | Skill dry-run and gap analysis | Product owner (drives), Functions Migration Engineer (analyses) | Participant path run twice from clean clones of `main` built as a participant edition (below), in a separate, non-Squad Copilot session with the pinned plugin — whole-repo and per-function workspace variants, Copilot CLI and VS Code; artifacts on `dry-run/<date>`; `docs/facilitator/skill-dry-run.md` (steps, prompts, timings, run-to-run variance); `skill-gap-log.md` confirms or refutes every hypothesis in §13 with evidence; L-01 to L-03 decided and L-04 and L-09 confirmed (§12); resulting lab changes logged as maintainer ADRs in `docs/architecture/adr/` |
 | M4 | Reference solution and checkpoints | Functions Migration Engineer, Platform Engineer | `solution` branch: all six functions migrated (Node.js 24 v4 model; Java per D10), app-layer Terraform consuming the landing-zone outputs, OIDC deploy workflow on an in-network runner, `role-requests.yaml` per app, RBAC matrix; parity tests green; deployed to the sandbox; e2e smoke test passes; `labcheck verify 4`, `5` and `6` pass on it; checkpoint branches cut from real skill runs plus documented fixes; Security & Identity Reviewer approves |
 | M5 | Decision cards and ADR kit | Lab Author, Lead | D1–D12 per the §7 template with verified links and dates; "skill default" sections grounded in M3 evidence; starting positions match `solution`; ADR template; Lead and Security & Identity Reviewer approve; product owner approves the starting positions |
 | M6 | Lab guide and facilitator kit | Lab Author | Modules 0–8 per §8; prompt cookbook; KQL pack; facilitator guide (agenda, talk track, timings, demo fallbacks); environment runbook (landing zone, onboarding, quotas, cost, teardown, and an organization-readiness checklist: Copilot CLI policy, plugins and marketplaces, MCP allowlist, cloud agent, models, package-registry access); troubleshooting with at least 15 failure modes (symptom → cause → fix); `docs/customize.md` |
@@ -573,19 +604,24 @@ Order: **M0 → (M1 ∥ M2) → M3 → (M4 ∥ M5 draft) → (M6 ∥ M7) → M8*
 Every PR includes: a summary, the sources verified (links), test results, screenshots or recordings for lab-doc
 changes, security notes and decision-log updates.
 
-**Participant edition.** What participants receive (a template repository, L-10). A script,
-`scripts/build-participant-edition`, builds it from this repo and must be ready before M3, because the M3 dry-run
-and the M8 walk-through use its output; a human publishes it.
+**Participant edition.** What participants receive. It ships as a GitHub template repository under the MIT
+license (L-10). A script, `scripts/build-participant-edition`, builds it from this repo and must be ready before
+M3, because the M3 dry-run and the M8 walk-through use its output; a human publishes it.
 
 - **Fresh history:** a new repository whose commits the script creates, so nothing in this repo's history is
   reachable from it.
 - **Refs:** only `main`, `solution`, `checkpoint/module-2` … `checkpoint/module-5` and release tags. No
   `squad-state`, `squad/*` or `dry-run/*` branches and no git notes (`refs/notes/*`).
-- **Removed from every branch:** `SQUAD_BOOTSTRAP.md`, `KICKOFF_PROMPT.md` and everything Squad added: `.squad/`,
-  `.github/agents/squad.agent.md`, Squad's skills (under `.github/skills/` or `.copilot/skills/`; the lab's only
-  skill is `.github/skills/functions-migration-standards/`), the `squad_state` entry in `.mcp.json`, Squad's
-  `chat.newSession.defaultMode` setting in `.vscode/settings.json` and Squad's lines in `.gitignore` and
-  `.gitattributes` (the line-ending rules stay).
+- **Removed from every branch:** `SQUAD_BOOTSTRAP.md`, `KICKOFF_PROMPT.md`, the destructive-command hook
+  (`.github/hooks/`), `.copilot/`, `docs/build/` and everything Squad added: `.squad/`,
+  `.github/agents/squad.agent.md`, Squad's workflows (`.github/workflows/squad-*.yml` and
+  `sync-squad-labels.yml`), Squad's skills (under `.github/skills/` or `.copilot/skills/`; the lab's only skill is
+  `.github/skills/functions-migration-standards/`), the `squad_state` entry in `.mcp.json`, Squad's
+  `chat.newSession.defaultMode` setting in `.vscode/settings.json` (delete the file if nothing else remains) and
+  Squad's lines in `.gitignore` and `.gitattributes` (the line-ending rules stay). CI in the participant edition
+  must pass without the hook and without the `LAB_DENYLIST` secret.
+- **Participant-facing files never mention Squad** (N-10). Anything only maintainers need goes in a removed path,
+  such as `docs/build/`.
 - **Release check:** `git ls-remote` on the new repository lists only those refs; on every published branch
   `<b>`, `git ls-tree -r --name-only <b> | grep -i squad` and `git grep -il squad <b>` print nothing and
   `scripts/check-agnostic` passes.
@@ -598,33 +634,53 @@ and the M8 walk-through use its output; a human publishes it.
 
 | Role | Owns | Required reviewer for | Model (Copilot CLI) |
 |---|---|---|---|
-| Lead / Migration Architect | Decomposition, architecture, cross-cutting standards, decision-card starting positions (with the product owner), final technical review | Every PR | Claude Opus 5.5 |
-| AWS Source Builder | `aws/`, `data/`, `tests/scenarios.md`, `tests/golden/`, `samples/estate-60/` | — | Claude Sonnet 5.5 |
-| Functions Migration Engineer | M3 analysis, `solution` code, checkpoints, Azure-side parity tests, standards skill content | Source-estate realism (M1) | Claude Sonnet 5.5 |
-| Platform Engineer | `infra/`, app-layer Terraform, GitHub Actions, runner and jumpbox, RBAC delegation | — | Claude Sonnet 5.5 |
+| Lead / Migration Architect | Decomposition, architecture, cross-cutting standards, maintainer ADRs (`docs/architecture/adr/`), decision-card starting positions (with the product owner), final technical review | Every PR (the Lead's own PRs: see §11.2) | Claude Opus 5.5 |
+| AWS Source Builder | `aws/` (including `aws/terraform/`), `data/`, `tests/scenarios.md`, `tests/golden/`, `samples/estate-60/`, the M0 test stubs | — | Claude Sonnet 5.5 |
+| Functions Migration Engineer | M3 analysis (`skill-dry-run.md`, `skill-gap-log.md`), `solution` code, checkpoints, Azure-side parity tests, standards skill content | Source-estate realism (M1) | Claude Sonnet 5.5 |
+| Platform Engineer | `infra/`, app-layer Terraform, GitHub Actions workflow YAML, runner and jumpbox, RBAC delegation | — | Claude Sonnet 5.5 |
 | Security & Identity Reviewer | Guardrails 1–3, 7–9 and 15; RBAC matrix; network posture | Identity, RBAC, network, secrets and `infra/` changes; every plan before apply | GPT-5.6 Sol (a different model family from the Lead, for a real second opinion) |
 | Lab Author | `docs/lab/`, `docs/facilitator/`, decision cards (with the Lead), coach agent, prompt files, `docs/customize.md` | Docs | Claude Opus 5.5 |
-| Tester / Lab Validator | `tools/labcheck/`, `tools/e2e/`, parity harness, CI gates, M8 walk-through | Tests | GPT-5.3-Codex |
+| Tester / Lab Validator | `tools/labcheck/`, `tools/e2e/`, parity harness, CI gate scripts, the destructive-command hook (`.github/hooks/`), M8 walk-through | Tests; workflow YAML | GPT-5.3-Codex |
 | Scribe (built in) | Decisions and session logs | — | Claude Haiku 5.5 |
-| Ralph (built in) | Moves issues through the board | — | Squad default |
+| Ralph (built in) | Moves issues through the board | — | Claude Haiku 5.5 † |
+| Rai (built in) | Responsible-AI review; runs in the background | — (advisory only) | Claude Sonnet 5.5 † |
+| Fact Checker (built in) | Verifies factual and tool-behaviour claims; devil's-advocate review | — (advisory only) | GPT-5.6 Sol † (a different model family from the Lead) |
 | 👤 Product owner (human) | Approves work items, starting positions, merges and Azure changes; drives the M3 dry-run; the only one who runs `terraform destroy` | Final say | — |
 
-Model availability depends on the Copilot plan and organization policy; Squad falls back automatically when a
-model isn't enabled. Use only models the organization approves, and check data-retention terms (GitHub documents
-that some models are not covered by zero data retention by default). Keep the team at these seven specialists
-plus Scribe and Ralph.
+The team is the seven specialists above, Squad's four built-ins (Scribe, Ralph, Rai and Fact Checker) and the
+human product owner. Squad 2.0 scaffolds Rai and Fact Checker as always-on built-ins and the product owner chose
+to keep them (recorded deviation). Both are advisory: neither replaces a required reviewer, and neither is a merge
+gate.
+
+Models are pinned per agent in `.squad/config.json` (`agentModelOverrides`); without a pin, an agent inherits the
+session's model. † These pins are a recorded deviation approved by the product owner: Fact Checker uses a
+different family from the Lead for a real devil's-advocate review, and Rai and Ralph get cheaper models for
+rule-based and mechanical work instead of inheriting the session's model. Model availability depends on the
+Copilot plan and organization policy; Squad falls back automatically when a model isn't enabled. Use only models
+the organization approves, and check data-retention terms (GitHub documents that some models are not covered by
+zero data retention by default).
 
 ### 11.2 Routing
 
+The first matching row picks the one accountable owner; rows marked "+" add a required reviewer, not a second owner.
+
 | Pattern | Owner |
 |---|---|
-| `aws/**`, `data/**`, `tests/golden/**`, `tests/scenarios.md`, `samples/**` | AWS Source Builder |
-| `*-azure/**` (on `solution` and checkpoints), `tests/parity/**`, `.github/skills/**` | Functions Migration Engineer |
-| `infra/**`, `.github/workflows/**`, `.devcontainer/**` | Platform Engineer |
+| `docs/facilitator/skill-dry-run.md`, `docs/facilitator/skill-gap-log.md` | Functions Migration Engineer (Lab Author reviews) |
+| `.github/skills/functions-migration-standards/**` | Functions Migration Engineer |
+| `.github/skills/**` (everything else) | Lead |
+| `aws/**`, `data/**`, `tests/golden/**`, `tests/scenarios.md`, `samples/**` | AWS Source Builder (includes `aws/terraform/` and the M0 test stubs) |
+| `*-azure/**` (on `solution` and checkpoints), `tests/parity/**` | Functions Migration Engineer |
+| `infra/**`, `.github/workflows/**`, `.devcontainer/**` | Platform Engineer (the Tester reviews workflow YAML) |
 | `docs/lab/**`, `docs/facilitator/**`, `docs/decisions/**`, `docs/customize.md`, `.github/agents/migration-coach.agent.md`, `.github/prompts/**`, `.github/copilot-instructions.md` | Lab Author |
-| `tools/**`, `scripts/**` | Tester / Lab Validator |
+| `tools/**`, `scripts/**`, `.github/hooks/**`, other `tests/**` | Tester / Lab Validator |
+| `docs/architecture/adr/**` | Lead |
 | Identity, RBAC, network, secrets, `infra/**` | + Security & Identity Reviewer (required) |
-| Anything unmatched | Lead triages |
+| Anything unmatched (including this file and `KICKOFF_PROMPT.md`) | Lead triages |
+
+The Lead's own PRs are reviewed by the path's natural specialist (for example the Security & Identity Reviewer
+for guardrail text, the Platform Engineer for naming), and the product owner approves them; Fact Checker's
+review is advisory only (N-12). The routing exceptions above (N-03) are mirrored in `.squad/routing.md`.
 
 ### 11.3 How we work in Squad
 
@@ -632,29 +688,47 @@ plus Scribe and Ralph.
   acceptance criterion each one closes. After human approval, each work item becomes a GitHub issue labelled
   `squad:<member>` with a priority label and the GitHub milestone `M<n>`.
 - Branches follow `squad/<issue>-<slug>`; PRs say `Closes #<issue>`; the human merges.
-- Reviewer protocol: the Lead reviews everything; the Security & Identity Reviewer is required for identity,
-  RBAC, network, secrets and `infra/`; the Tester for test changes. A rejected author is locked out of that item
-  (Squad's default) — let it work.
+- Reviewer protocol: the Lead reviews everything (the Lead's own PRs: §11.2); the Security & Identity Reviewer
+  is required for identity, RBAC, network, secrets and `infra/`; the Tester for test changes and workflow YAML.
+  Rai and Fact Checker are advisory. A rejected author is locked out of that item (Squad's default) — let it
+  work.
+- Never run `squad copilot` in this repo. It adds the Copilot coding agent (@copilot) to the team and writes a
+  Squad section into `.github/copilot-instructions.md`, a participant-facing file (§9). Copilot cloud agent
+  appears only where the lab teaches it (Module 7 and the scale playbook).
 - Ceremonies: a design review before M3, M4 and M6; a retrospective after M3 and M8; a decision review whenever a
   card's starting position changes.
 - Default parallelism is fine; ask for sequential work when cost matters.
 
 ---
 
-## 12. Open decisions for the Lead
+## 12. Decisions for the Lead (open and decided)
 
-| ID | Decision | Starting recommendation | Decide by |
-|---|---|---|---|
-| L-01 | Skill workspace granularity: whole repo or one function per workspace (the output folder lands at the workspace root) | Whole repo for the assessment; one prompt per function for migration — confirm in M3 | M3 |
-| L-02 | Run-to-run variance and checkpoint strategy | Freeze checkpoints from one real run; teach variance explicitly | M3 |
-| L-03 | IaC flavour offered to participants | Terraform; Bicep as an appendix only if the dry-run shows Terraform friction | M3 |
-| L-04 | Participant connectivity to private resources | Bastion + jumpbox; in-network runner for deployments; temporary IP allow-listing for demos only, off by default | M2 |
-| L-05 | Shared or per-participant data services | Shared Service Bus Premium namespace and Cosmos DB account, with per-participant entities and databases | M2 |
-| L-06 | Participant role-assignment rights | Condition-constrained RBAC Administrator at their own scopes; the production pattern is taught through `role-requests.yaml` | M2 |
-| L-07 | Sync-invoke path (needs an Entra app registration) | Default: redesign to async; HTTPS + Entra as an advanced exercise when the tenant allows app registrations | M4 |
-| L-08 | Region and quotas | A region with Flex Consumption, Service Bus Premium and Cosmos DB, and enough Flex memory quota for the cohort | M2 |
-| L-09 | AWS-side definitions | SAM primary; a Terraform equivalent only if M3 shows the skill treats Terraform-defined Lambdas differently | M3 |
-| L-10 | Distribution and license | Template repository for the participant edition; license chosen by the product owner | M8 |
+Decided rows record the product owner's choice (2026-12-13); the "Decide by" milestone then confirms it with
+evidence where noted. The others stay open.
+
+| ID | Decision | Starting recommendation | Decide by | Status |
+|---|---|---|---|---|
+| L-01 | Skill workspace granularity: whole repo or one function per workspace (the output folder lands at the workspace root) | Whole repo for the assessment; one prompt per function for migration — confirm in M3 | M3 | Open |
+| L-02 | Run-to-run variance and checkpoint strategy | Freeze checkpoints from one real run; teach variance explicitly | M3 | Open |
+| L-03 | IaC flavour offered to participants | Terraform; Bicep as an appendix only if the dry-run shows Terraform friction | M3 | Open |
+| L-04 | Participant connectivity to private resources | Bastion + jumpbox; in-network runner for deployments; temporary IP allow-listing for demos only, off by default | M2 (confirm in M3) | **Decided:** Azure Bastion plus a shared Linux jumpbox with Entra ID SSH sign-in, about one jumpbox per 10 participants; reserve a subnet for future self-hosted runners |
+| L-05 | Shared or per-participant data services | Shared Service Bus Premium namespace and Cosmos DB account, with per-participant entities and databases | M2 | **Decided:** shared Service Bus Premium namespace and shared Cosmos DB account; per-participant entities prefixed with the participant ID |
+| L-06 | Participant role-assignment rights | Condition-constrained RBAC Administrator at their own scopes; the production pattern is taught through `role-requests.yaml` | M2 | **Decided:** Role Based Access Control Administrator on each participant's resource group, with a condition that limits assignable roles to the data-plane roles the lab needs. Fallback (roles pre-assigned in Terraform) only if the tenant blocks conditional delegation |
+| L-07 | Sync-invoke path (needs an Entra app registration) | Default: redesign to async; HTTPS + Entra as an advanced exercise when the tenant allows app registrations | M4 | Open |
+| L-08 | Region and quotas | A region with Flex Consumption, Service Bus Premium and Cosmos DB, and enough Flex memory quota for the cohort | M2 | **Decided:** `westus3`; Flex Consumption maximum instance count 5 per app. The Platform Engineer checks regional support and quota in M2 — Flex applies the maximum instance count to each per-function scale group, not to the app as a whole ([Learn](https://learn.microsoft.com/azure/azure-functions/event-driven-scaling?tabs=flex-consumption-plan#limit-scale-out)) |
+| L-09 | AWS-side definitions | SAM primary; a Terraform equivalent only if M3 shows the skill treats Terraform-defined Lambdas differently | M3 (confirm) | **Decided:** SAM primary, plus an `aws/terraform/` equivalent built in M1 before the freeze (P1). Synthetic, never deployed, `terraform validate` only |
+| L-10 | Distribution and license | Template repository for the participant edition; license chosen by the product owner | M8 | **Decided:** MIT; keep the existing copyright line in `LICENSE` (allowlisted in check-agnostic). The participant edition ships as a GitHub template repository |
+
+**Product-owner decisions that change this file** (the full list is in the team's decision log):
+
+| ID | Decision | Where it applies |
+|---|---|---|
+| N-01 | Destructive-command hook: the deny set and fail-closed behaviour in guardrail 9 | Guardrail 9; §3; §10 |
+| N-02 | Maintainer ADRs go in `docs/architecture/adr/NNNN-<slug>.md` (Lead). `docs/decisions/` holds the decision cards, the ADR template and participant ADRs. The reference inventory is `docs/facilitator/reference-inventory.md` (Lab Author) | Guardrail 5; §3; §10 (M0, M1, M3) |
+| N-03 | Routing exceptions (dry-run files, `data/` and test stubs, CI gate scripts versus workflow YAML, the standards skill, `.github/hooks/**` and other `tests/**`) | §11.1; §11.2 |
+| N-06 | check-agnostic skips `.squad/**` and Squad's skills and templates on this repository and scans the participant edition in full; allowlist as listed in guardrail 1 | Guardrail 1 |
+| N-10 | Build-time tools (Squad and the like) are recorded in `docs/build/versions-build.md`, excluded from the participant edition; `docs/versions.md` lists only the participant toolchain; participant-facing files never mention Squad | Guardrail 11; §3; §10 |
+| N-12 | The Lead's own PRs are reviewed by the path's natural specialist plus the product owner; Fact Checker is advisory only | §11.2; §11.3 |
 
 ---
 

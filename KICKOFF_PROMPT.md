@@ -8,9 +8,9 @@ each milestone. `SQUAD_BOOTSTRAP.md` is the source of truth; these prompts only 
 ## 1. One-time setup
 
 **Prerequisites:** Git for Windows (the commands below are for Git Bash), GitHub CLI, Node.js 22.5 or later (for
-the Squad CLI), the standalone GitHub Copilot CLI with your organization's Copilot CLI policy enabled (the
-`copilot` command; the `gh copilot` extension isn't enough), Azure CLI, Azure Developer CLI and Terraform. For local
-runs later: Java 21 + Maven and Azure Functions Core Tools.
+the Squad CLI and the repository's destructive-command hook), the standalone GitHub Copilot CLI with your
+organization's Copilot CLI policy enabled (the `copilot` command; the `gh copilot` extension isn't enough), Azure
+CLI, Azure Developer CLI and Terraform. For local runs later: Java 21 + Maven and Azure Functions Core Tools.
 
 Check the basics first:
 
@@ -78,8 +78,10 @@ git add . && git commit -m "Initialize Squad" && git push
 
 - `squad doctor` should show 0 failed. With two-layer, the `history archive integrity` warning ("not applicable")
   is expected.
-- Why not @copilot: the coding agent runs on GitHub Actions, outside the deny rules and per-agent models in step 5
-  and §3, and M0–M3 work doesn't suit it. Add it later with `squad copilot` if you want it for small M4+ items.
+- Why not @copilot: the Copilot coding agent runs on GitHub Actions, not in your Copilot CLI session, so the
+  per-agent model pins in §3 and the session checks in step 5 don't apply to it, and M0–M3 work doesn't suit it.
+  **Never run `squad copilot` in this repo:** it adds @copilot to the team and writes a Squad section into
+  `.github/copilot-instructions.md`, which is a participant-facing file (bootstrap §9 and §11.3).
 
 **3. Install the Azure Skills plugin in Copilot CLI** (the squad and the M3 dry-run both use it; these are the
 Learn guide's steps):
@@ -111,24 +113,41 @@ git add .mcp.json && git commit -m "Add Microsoft Learn MCP server" && git push
 
 It prints the server names in the file: expect Squad's entry and `mslearn`.
 
-**5. Start the session** with the destructive commands blocked. Signing in to Azure is only needed from M2
-onward.
+**5. Start the session.** Destructive commands are refused by the repository's `preToolUse` hook in
+`.github/hooks/` (bootstrap guardrail 9), not by command-line flags: Copilot CLI's `--deny-tool` shell rules match
+only a command and its first subcommand, so they can't express `az group delete` or `terraform apply -destroy`.
+The hook loads from the repository in every session, but only once you trust the folder, and it runs on Node.js.
+
+```bash
+copilot --agent squad --yolo
+```
+
+- Confirm folder trust when asked, and choose to remember the folder: workspace MCP servers and repository hooks
+  load only in trusted folders.
+- Type `/env` and check that the destructive-command hook is listed. If it isn't, stop and fix that before any
+  Azure work. Don't turn on the `disableAllHooks` setting or list the hook in `disabledHooks`; either switches it
+  off.
+- Type `/model` and choose **Claude Opus 5.5** for this kickoff (planning) session.
+- `--yolo` lets the squad work without approval prompts. Nothing prompts before an Azure change either, so
+  guardrail 9's human gate is the plan summary the squad posts and your explicit approval before
+  `terraform apply tfplan`; the hook refuses an apply without a saved plan.
+- Test the hook once it's on `main` (work item M0-02): in a new session, ask an agent to run
+  `terraform destroy -help`, `terraform apply -destroy -help` and `az group delete --help`. All three must be
+  refused, while `terraform version` and `terraform plan -help` must run.
+- Resume later with `copilot --agent squad --yolo --resume` (or `--continue` for the most recent session). The
+  hook loads from the repository, so there are no deny flags to repeat.
+- Run the squad in Copilot CLI: the per-agent model pins (§3) and the live hook test above were set up and checked
+  there.
+
+**Sign in to Azure only after the hook test passes**, and only when the work needs it (from M2 onward). Until
+then, don't run `az login` or `azd auth login` on this machine: the sign-in is shared by every terminal,
+including the squad's. Then sign in with an account that can reach only the sandbox subscription:
 
 ```bash
 az login
 az account set --subscription "<sandbox-subscription-id>"
 azd auth login
-copilot --agent squad \
-  --deny-tool='shell(terraform destroy)' --deny-tool='shell(az group delete)'
 ```
-
-- Confirm folder trust when asked; workspace MCP servers load only in trusted folders.
-- Type `/model` and choose **Claude Opus 5.5** for this kickoff (planning) session.
-- Approve Azure-changing commands at the prompt. Deny rules win over every allow rule, including `--yolo`; avoid
-  `--yolo` in a terminal signed in to Azure.
-- Test once: ask an agent to run `terraform destroy -help`. It must be refused.
-- Resume later with `copilot --agent squad --resume` plus the same flags (flags aren't saved with the session).
-- Run the squad in Copilot CLI: per-agent models and the deny rules above are CLI features.
 
 **Known setup issues** (seen in earlier Squad builds and with Git Bash on Windows)
 
@@ -146,9 +165,11 @@ copilot --agent squad \
   than turning MCP sandboxing off globally. For example, for Chocolatey's folder:
 
   ```bash
-  PATH="$(tr ':' '\n' <<<"$PATH" | grep -vi chocolatey | tr '\n' ':' | sed 's/:$//')" copilot --agent squad \
-    --deny-tool='shell(terraform destroy)' --deny-tool='shell(az group delete)'
+  PATH="$(tr ':' '\n' <<<"$PATH" | grep -vi chocolatey | tr '\n' ':' | sed 's/:$//')" copilot --agent squad --yolo
   ```
+
+  Keep Node.js on that `PATH`: the destructive-command hook runs on Node.js, and a hook that can't start refuses
+  every shell command. Check with `/env` as in step 5.
 
 - **Squad's MCP entry.** `squad init` writes Squad's own `squad_state` entry to `.mcp.json`, and `squad doctor`
   checks that its launch command is portable. Keep it as written, except pin any moving tag such as `@latest` or
@@ -174,7 +195,7 @@ First read SQUAD_BOOTSTRAP.md in the repo root, end to end. It is the PRD and th
 
 What we're building: lambda-to-functions-migration, a reusable, customer-agnostic hands-on lab and guided migration toolkit. Participants use GitHub Copilot with the Azure Skills plugin to migrate a realistic AWS Lambda estate (2 Java and 4 Node.js functions using S3, SQS, SNS, DynamoDB, EventBridge and Secrets Manager inside a VPC) to Azure Functions on Flex Consumption, with managed identity and private networking. They follow the Microsoft Learn migration guide and stop at explicit decision checkpoints (D1–D12).
 
-1. Propose the team in §11.1: seven specialists plus Scribe and Ralph. Add me as a human member: product owner and final approver for work items, decision-card starting positions, merges and anything that changes Azure.
+1. Propose the team in §11.1: the seven specialists plus Squad's built-ins Scribe, Ralph, Rai and Fact Checker (Rai and Fact Checker are advisory reviewers, not gates). Add me as a human member: product owner and final approver for work items, decision-card starting positions, merges and anything that changes Azure.
 2. Once I confirm the team, have the Lead read the bootstrap as the PRD and break milestones M0–M3 into work items, each with a priority (P0/P1/P2), an owner, dependencies and the acceptance criterion it closes. Then list the open decisions from §12 that affect M0–M3, with the Lead's recommendation for each, and any gaps or contradictions you find in the bootstrap.
 3. Stop and wait for my approval. Don't write code, create issues or touch Azure until I approve.
 
@@ -188,7 +209,7 @@ In every session: follow the guardrails in §2; record any deviation in .squad/d
 Paste this after Squad proposes the roster (edit the roster first if needed).
 
 ```text
-Yes. Pin models per §11.1 as persistent per-agent overrides: use claude-opus-5.5 for the Lead and the Lab Author; claude-sonnet-5.5 for the AWS Source Builder, the Functions Migration Engineer and the Platform Engineer; gpt-5.6-sol for the Security & Identity Reviewer; gpt-5.3-codex for the Tester; claude-haiku-5.5 for Scribe. Write the routing rules in §11.2 to .squad/routing.md, with the Security & Identity Reviewer as a required reviewer for identity, RBAC, network, secrets and infra/ changes. Then continue with step 2 of my first message.
+Yes. Pin models per §11.1 as persistent per-agent overrides: use claude-opus-5.5 for the Lead and the Lab Author; claude-sonnet-5.5 for the AWS Source Builder, the Functions Migration Engineer, the Platform Engineer and Rai; gpt-5.6-sol for the Security & Identity Reviewer and Fact Checker; gpt-5.3-codex for the Tester; claude-haiku-5.5 for Scribe and Ralph. Write the routing rules in §11.2 to .squad/routing.md, with the Security & Identity Reviewer as a required reviewer for identity, RBAC, network, secrets and infra/ changes, the reviewers for the Lead's own PRs as §11.2 sets them, and Rai and Fact Checker as advisory reviewers only. Then continue with step 2 of my first message.
 ```
 
 Then commit the team and make sure its state branch is on GitHub (the second line pushes `squad-state` only if
@@ -226,7 +247,7 @@ Functions Migration Engineer: prepare the M3 dry-run kit — a run sheet with th
 **M3 — analyse the dry-run**
 
 ```text
-I pushed dry-run/<date>. Write docs/facilitator/skill-dry-run.md and docs/facilitator/skill-gap-log.md, mark each hypothesis H1–H12 confirmed or refuted with evidence, propose decisions for L-01 to L-04 and L-09, and list the resulting lab changes as ADRs for my approval. Then break M4 and M5 into work items and stop for approval.
+I pushed dry-run/<date>. Write docs/facilitator/skill-dry-run.md and docs/facilitator/skill-gap-log.md, mark each hypothesis H1–H12 confirmed or refuted with evidence, propose decisions for L-01 to L-03, confirm or revise the decided L-04 and L-09 with evidence, and list the resulting lab changes as ADRs for my approval. Then break M4 and M5 into work items and stop for approval.
 ```
 
 **M4 and M5 — reference solution and decision cards**
