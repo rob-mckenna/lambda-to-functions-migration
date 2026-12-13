@@ -1,1 +1,12 @@
-[]
+[
+  {
+    "id": "e4331c76-f403-40e4-bdfd-f083da9f50e9",
+    "class": "DECISION",
+    "loadGuidance": "ALWAYS",
+    "title": "User directive - 2026-12-13T00:18 - destructive-command guard via repo hook",
+    "path": ".squad\\decisions\\inbox\\rob-mckenna-via-copilot-user-directive-2026-12-13t00-18-destructive-command-guard-via-re-e4331c76.md",
+    "status": "active",
+    "createdAt": "2026-12-13T05:24:11.713Z",
+    "updatedAt": "2026-12-13T05:24:11.713Z"
+  }
+]
