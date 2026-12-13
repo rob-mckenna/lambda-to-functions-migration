@@ -178,5 +178,15 @@
     "status": "active",
     "createdAt": "2026-12-13T22:00:51.632Z",
     "updatedAt": "2026-12-13T22:00:51.632Z"
+  },
+  {
+    "id": "75c5e651-c171-4a19-81de-ea42138efbe3",
+    "class": "DECISION",
+    "loadGuidance": "ALWAYS",
+    "title": "M0-05 layout scaffold: placeholder convention and maintainer-only README block",
+    "path": ".squad\\decisions\\inbox\\lead-m0-05-layout-scaffold-placeholder-convention-and-maintainer-only-75c5e651.md",
+    "status": "active",
+    "createdAt": "2026-12-13T22:26:02.430Z",
+    "updatedAt": "2026-12-13T22:26:02.430Z"
   }
 ]
