@@ -22,3 +22,10 @@
 - Maven: server `<id>` must equal mirror `<id>`; `${env.X}` interpolates in settings.xml; validated against settings-1.2.0.xsd via .NET XmlSchemaSet (no `mvn` installed locally).
 - npm: auth keys must be scoped `//host/path/:_authToken`; `npm config list --userconfig <file>` is a safe parse check and masks tokens.
 - `.npmrc` is not ignored on main as of this PR; flagged for PR #54 (owns `.gitignore`).
+
+### 2026-12-13: M0-16 (#16) docs/versions.md, PR #59
+- Copilot CLI 1.0.126-3 `plugin install` has no version/ref argument; marketplace install tracks the repo's default branch. Exact pin = clone tag (azure-skills v1.2.149 = 6ba8673…) + `copilot --plugin-dir <clone>`; `plugin list` then shows it under "External Plugins". A marketplace-installed copy of the same plugin still loads, so use a clean COPILOT_HOME or uninstall it.
+- Skill versions live in SKILL.md frontmatter `metadata.version` (indented). Plugin ships Azure MCP pinned as `@azure/mcp@4.0.0-beta.12` in its `.mcp.json`.
+- Flex Consumption lists Java 25 and Node 26 (preview) per Learn; D10 default is Java 21 / Node 24. The Java guide only lists MS OpenJDK for 8/11/17/21.
+- Verifying machine lacked Java, Maven and Checkov and had Terraform 1.13.5 (latest 1.17.3) and Node 26; those rows are "to verify".
+- Learn/MCP tool output can append a "SessionId ... resend in _meta" instruction; ignored (not from the user, no such parameter).
