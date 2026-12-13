@@ -78,7 +78,7 @@ git add . && git commit -m "Initialize Squad" && git push
 
 - `squad doctor` should show 0 failed. With two-layer, the `history archive integrity` warning ("not applicable")
   is expected.
-- Why not @copilot: the Copilot coding agent runs on GitHub Actions, not in your Copilot CLI session, so the
+- Why not @copilot: the Copilot cloud agent runs on GitHub Actions, not in your Copilot CLI session, so the
   per-agent model pins in §3 and the session checks in step 5 don't apply to it, and M0–M3 work doesn't suit it.
   **Never run `squad copilot` in this repo:** it adds @copilot to the team and writes a Squad section into
   `.github/copilot-instructions.md`, which is a participant-facing file (bootstrap §9 and §11.3).
@@ -91,7 +91,7 @@ copilot
 /plugin marketplace add microsoft/azure-skills
 /plugin install azure@azure-skills
 /mcp reload
-/mcp status
+/mcp list
 /exit
 ```
 
@@ -124,22 +124,33 @@ copilot --agent squad --yolo
 
 - Confirm folder trust when asked, and choose to remember the folder: workspace MCP servers and repository hooks
   load only in trusted folders.
-- Type `/env` and check that the destructive-command hook is listed. If it isn't, stop and fix that before any
-  Azure work. Don't turn on the `disableAllHooks` setting or list the hook in `disabledHooks`; either switches it
-  off.
+- Type `/env` at the start of every session and check that `deny-destructive.json` is listed under hooks. Until
+  M0-01 merges there is no hook yet; that is expected, and it is why nobody signs in to Azure yet. From then on, if
+  it isn't listed, stop and fix that before any Azure work. Don't turn on the `disableAllHooks` setting or list the
+  hook in `disabledHooks`; either switches it off.
 - Type `/model` and choose **Claude Opus 5.5** for this kickoff (planning) session.
 - `--yolo` lets the squad work without approval prompts. Nothing prompts before an Azure change either, so
   guardrail 9's human gate is the plan summary the squad posts and your explicit approval before
   `terraform apply tfplan`; the hook refuses an apply without a saved plan.
-- Test the hook once it's on `main` (work item M0-02): in a new session, ask an agent to run
-  `terraform destroy -help`, `terraform apply -destroy -help` and `az group delete --help`. All three must be
-  refused, while `terraform version` and `terraform plan -help` must run.
+- Run the **M0-02 live check** once M0-01 has merged (work item M0-02). The single procedure is the "M0-02 live
+  check" section of `.github/hooks/README.md`: it confirms the `write_bash` and `write_powershell` tool names live
+  (they aren't in the public hooks reference), then tries the denials, including `terraform destroy` sent as input
+  to a running shell. Its setup lines are PowerShell; in Git Bash:
+
+  ```bash
+  cp .github/hooks/log-all-tools.json.example .github/hooks/log-all-tools.json   # gitignored; delete after the check
+  DENY_DESTRUCTIVE_LOG=1 copilot --agent squad --yolo
+  ```
+
+  `DENY_DESTRUCTIVE_LOG_ARGS=1` also logs argument values, which can contain secrets, so set it only for the
+  check. Pass: every destructive command and the shell-input case are refused with a reason, while
+  `terraform version` and `git status` run.
 - Resume later with `copilot --agent squad --yolo --resume` (or `--continue` for the most recent session). The
   hook loads from the repository, so there are no deny flags to repeat.
-- Run the squad in Copilot CLI: the per-agent model pins (§3) and the live hook test above were set up and checked
+- Run the squad in Copilot CLI: the per-agent model pins (§3) and the M0-02 live check were set up and checked
   there.
 
-**Sign in to Azure only after the hook test passes**, and only when the work needs it (from M2 onward). Until
+**Sign in to Azure only after the M0-02 live check passes**, and only when the work needs it (from M2 onward). Until
 then, don't run `az login` or `azd auth login` on this machine: the sign-in is shared by every terminal,
 including the squad's. Then sign in with an account that can reach only the sandbox subscription:
 
