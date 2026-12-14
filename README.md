@@ -33,7 +33,8 @@ All data is synthetic: the fictional company Contoso and its Batch Exchange work
 *Placeholder — the full steps arrive with the lab guide in `docs/lab/`.*
 
 1. Complete the Module 0 pre-work: install the toolchain at the versions recorded in `docs/versions.md`.
-2. Clone this repository into a short local folder (see [Before you clone](#before-you-clone)).
+2. Clone this repository, or create your own copy from the template with **Include all branches** selected, into
+   a short local folder (see [Before you clone](#before-you-clone)).
 3. Sign in to GitHub, the Azure CLI and the Azure Developer CLI, and install the Azure Skills plugin.
 4. Create your working branch: `git switch -c work/<alias>`.
 5. Check your progress and next step: `node tools/labcheck status`.
@@ -43,9 +44,9 @@ All data is synthetic: the fictional company Contoso and its Batch Exchange work
 *Placeholder — the full runbook arrives with the facilitator kit in `docs/facilitator/`.*
 
 1. Read the facilitator guide and the environment runbook in `docs/facilitator/`.
-2. Deploy the private sandbox landing zone from `infra/landing-zone/` with Terraform, once per sandbox
-   subscription.
-3. Onboard each participant and hand out their alias.
+2. Add each participant's alias to the `participants` list, then deploy the private sandbox landing zone from
+   `infra/landing-zone/` with Terraform, once per sandbox subscription.
+3. Give each participant their alias and jumpbox access.
 
 ## Repository layout
 
@@ -71,8 +72,7 @@ These settings apply to everyone who clones the repository, participants and con
 
 - **Line endings.** Every text file uses LF line endings on every operating system; only `*.cmd` and `*.bat`
   files use CRLF. `.gitattributes` enforces this in Git whatever your `core.autocrlf` setting, and
-  `.editorconfig` does the same in editors. If you cloned before `.gitattributes` changed, run
-  `git add --renormalize .` and commit the result.
+  `.editorconfig` does the same in editors.
 - **Git long paths (Windows).** Migrated code is written to a `<clone-folder-name>-azure/` folder at the
   repository root, so paths can approach the Windows 260-character limit. Clone into a short local folder (for
   example `C:\src`), not a OneDrive-synced one, and enable long paths before you clone:
@@ -81,6 +81,8 @@ These settings apply to everyone who clones the repository, participants and con
 <!-- maintainer-only:start -->
 ## Contributing
 
+- **Line-ending renormalization.** If you cloned before `.gitattributes` changed, run `git add --renormalize .`
+  and commit the result.
 - **Destructive-command hook.** Maintainer sessions in Copilot CLI run a repository `preToolUse` hook from
   `.github/hooks/` that refuses destructive Terraform and Azure commands. The hook runs on Node.js: keep Node.js
   on the `PATH` that Copilot CLI uses, because a hook that can't start refuses every shell call. Hooks load only
