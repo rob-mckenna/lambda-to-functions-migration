@@ -218,5 +218,15 @@
     "status": "active",
     "createdAt": "2026-12-14T06:04:55.192Z",
     "updatedAt": "2026-12-14T06:04:55.192Z"
+  },
+  {
+    "id": "9bea0bf9-eb36-433a-8eb6-60b82a8b3620",
+    "class": "DECISION",
+    "loadGuidance": "ALWAYS",
+    "title": "Q15: check-agnostic allows exact named Azure built-in definition IDs (deviation: guardrail 1 / N-06)",
+    "path": ".squad\\decisions\\inbox\\rob-mckenna-via-copilot-q15-check-agnostic-allows-exact-named-azure-built-in-definition--9bea0bf9.md",
+    "status": "active",
+    "createdAt": "2026-12-14T16:29:25.064Z",
+    "updatedAt": "2026-12-14T16:29:25.064Z"
   }
 ]
