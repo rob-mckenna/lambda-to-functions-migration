@@ -14,3 +14,40 @@
 # /Squad: state owned by squad-state branch
 # Squad: SubSquad activation file (local to this machine)
 .squad-workstream
+
+# Lab: no secrets or local state in the repo (guardrail 15)
+# Terraform state, plans, providers, variable files and crash logs
+*.tfstate
+*.tfstate.*
+.terraform/
+.terraformrc
+terraform.rc
+tfplan
+*.tfplan
+plan.out
+*.plan
+*.tfvars
+*.tfvars.json
+*.auto.tfvars
+*.auto.tfvars.json
+!*.tfvars.example
+crash.log
+crash.*.log
+# Credentials and private key material
+.npmrc
+/settings.xml
+.mvn/settings.xml
+*.pem
+*.key
+*.pfx
+.aws/
+.azure/
+# Azure Functions local settings
+local.settings.json
+# Environment files
+.env
+.env.*
+!.env.example
+# Build and dependency output
+node_modules/
+target/
