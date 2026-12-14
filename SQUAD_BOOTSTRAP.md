@@ -97,8 +97,9 @@ with Terraform and GitHub Actions, with a central platform team that owns the Az
    catch-up states on `checkpoint/module-<n>` branches; otherwise the skill's assessment would see the answer.
 7. **Keyless and private target state.** Managed identity for every Azure-to-Azure call; storage
    `allowSharedKeyAccess = false`; local (key) auth disabled on Service Bus, Cosmos DB and Application Insights;
-   Key Vault in RBAC mode; no connection strings containing secrets, SAS tokens or function keys for
-   service-to-service calls; public network access disabled on every data plane; function apps reachable
+   Key Vault in RBAC mode (enforced on participant resource groups by a mandatory Deny policy, §6); no connection
+   strings containing secrets, SAS tokens or function keys for service-to-service calls; public network access
+   disabled on every data plane; function apps reachable
    inbound only through private endpoints. Service Bus public network access is Disabled; trusted-services bypass
    is enabled solely for Event Grid managed-identity delivery; all participant and app access uses private
    endpoints (§5.4). The only secret in the design is the external partner API key, held in Key Vault.
@@ -172,12 +173,14 @@ with Terraform and GitHub Actions, with a central platform team that owns the Az
    ([GitHub Docs](https://docs.github.com/en/copilot/concepts/customizations/allowing-safe-commands)). A resumed
    session keeps its saved permission mode, so before the first sign-in every session that may be resumed later
    is switched with `/permissions manual` and checked with `/permissions show`; a session that ran with `--yolo`
-   or allow-all and wasn't switched is never resumed after sign-in (start a fresh session instead). For
-   Azure-authenticated sessions the organization sets the managed Copilot setting
-   `permissions.disableBypassPermissionsMode` to `"disable"`, which blocks `--yolo`, `--allow-all` and
-   `/allow-all`
+   or allow-all and wasn't switched is never resumed after sign-in (start a fresh session instead). Manual
+   permission mode remains the primary control. As a second layer, the organization-managed Copilot setting
+   `permissions.disableBypassPermissionsMode = "disable"` is preferred on machines used with Azure; it blocks
+   `--yolo`, `--allow-all` and `/allow-all`
    ([GitHub Docs](https://docs.github.com/en/copilot/reference/enterprise-administrators/enterprise-managed-settings#permissions)).
-   Its support in Copilot CLI 1.0.125 isn't version-verified, so a live check before the first sign-in is the gate
+   A value in the user's own `settings.json`, which the user can change, is accepted only as a product-owner
+   decision for that environment, recorded in `.squad/decisions.md` before sign-in. Either way, support for the
+   setting in Copilot CLI 1.0.125 isn't version-verified, so a live check before the first sign-in is the gate
    (KICKOFF_PROMPT.md §1, step 5): if the check fails, nobody signs in to Azure on that machine. M2-17 (#61), the
    deny for destructive Azure MCP tool calls, must be done before the first `terraform apply` (#52).
 10. **Docs before code.** Verify every SDK call, binding setting, Terraform resource, API version and runtime
@@ -490,6 +493,10 @@ flowchart LR
   traffic routed through the VNet.
 - Storage (each sub-resource the Functions host needs — verify), Service Bus Premium, Cosmos DB and Key Vault:
   private endpoints, public network access disabled, private DNS zones linked to the VNet.
+- Order for function-app storage: create the account with public network access Disabled in the initial request,
+  and have its blob and other host sub-resource private endpoints, private DNS, role assignments and the app's VNet
+  integration ready before the app starts or is deployed
+  ([Learn](https://learn.microsoft.com/azure/azure-functions/configure-networking-how-to#restrict-your-storage-account-to-a-virtual-network)).
 - Event Grid push delivery cannot reach a private endpoint, so blob events go Event Grid → Service Bus, delivered
   by the system topic's system-assigned identity (D5). Service Bus public network access is Disabled;
   trusted-services bypass is enabled solely for Event Grid managed-identity delivery; all participant and app
@@ -539,8 +546,8 @@ toolchain installed from configurable feeds; the **partner simulator** (hosted o
 App Service in the VNet, not on Azure Functions, so no Functions code appears on `main`, guardrail 6 and N-05;
 public HTTPS, allow-listed to the NAT egress IP, API-key protected, records notifications and exposes a query
 endpoint for the e2e test); policy assignments that mimic enterprise guardrails (no public network access, no
-shared key, local auth disabled): the two storage policies on participant resource groups are always `deny`
-(below), and the rest follow `policy_mode = audit | deny`.
+shared key, local auth disabled): the three mandatory policies on participant resource groups (two for storage,
+one for Key Vault) are always `deny` (below), and the rest follow `policy_mode = audit | deny`.
 
 **Per participant** (from a `participants` list): resource group `rg-bx-<alias>`; integration subnet(s);
 Service Bus entities in the shared namespace, prefixed with the alias (queues `intake`, `validate`, `notify`;
@@ -575,10 +582,10 @@ under guardrail 9, after the topic exists) takes each participant's topic princi
 Azure Service Bus Data Sender on that participant's `intake` queue, and nothing else. Events aren't delivered
 until it has run, and it runs again if the participant re-creates the topic, because the principal changes.
 Participants can't make this assignment themselves (the condition below). The environment runbook covers the run
-order.
+order. Work item M2-18 (#63) tracks this stage.
 
-**Participant rights in `rg-bx-<alias>` only:** Contributor (acceptable only together with the mandatory Deny
-policies below), plus Role Based Access Control Administrator
+**Participant rights in `rg-bx-<alias>` only:** Contributor (acceptable only together with the three mandatory
+Deny policies below), plus Role Based Access Control Administrator
 (`f58310d9-a9f6-439a-9e8d-f62e7b41a168`) with an ABAC condition on both `Microsoft.Authorization/roleAssignments/write`
 and `Microsoft.Authorization/roleAssignments/delete`
 ([Learn: delegate role assignment management with conditions](https://learn.microsoft.com/azure/role-based-access-control/delegate-role-assignments-portal),
@@ -605,23 +612,28 @@ Key Vault roles. Only if the tenant blocks conditional role delegation does the 
 pre-assigns those resource-group roles in Terraform as well. That fallback is separate from the shared-entity
 roles above, which the landing zone always pre-assigns.
 
-**Mandatory Deny policies on participant resource groups.** The landing zone assigns two built-in Azure Policy
+**Mandatory Deny policies on participant resource groups.** The landing zone assigns three built-in Azure Policy
 definitions to every `rg-bx-<alias>` with the **Deny** effect, whatever `policy_mode` says
-([Learn: built-in policy definitions for Storage](https://learn.microsoft.com/azure/storage/common/policy-reference)):
+([Learn: built-in policy definitions for Storage](https://learn.microsoft.com/azure/storage/common/policy-reference),
+[for Key Vault](https://learn.microsoft.com/azure/key-vault/policy-reference)):
 
 | Built-in policy definition | Definition ID | Denies |
 |---|---|---|
 | Storage accounts should prevent shared key access | `8c6a50c6-9ffd-4ae7-986f-5fa6111f9a54` | A storage account created or updated with Shared Key access allowed |
 | Storage accounts should disable public network access | `b2982f36-99f2-4db5-8eff-283140c09693` | A storage account created or updated with public network access not Disabled |
+| Azure Key Vault should use RBAC permission model | `12d4fa5e-1f9f-4c21-97a9-b99b3c6611b5` | A key vault created or updated to use vault access policies instead of the Azure RBAC permission model |
 
-They are needed because Contributor includes `Microsoft.Storage/storageAccounts/listkeys/action` and can change
-`allowSharedKeyAccess`, so without a Deny a participant could re-enable Shared Key, read a key and reach storage
-data without any of the six roles above
+The storage policies are needed because Contributor includes `Microsoft.Storage/storageAccounts/listkeys/action`
+and can change `allowSharedKeyAccess`, so without a Deny a participant could re-enable Shared Key, read a key and
+reach storage data without any of the six roles above
 ([Learn](https://learn.microsoft.com/azure/storage/common/authorization-resource-provider),
-[Learn](https://learn.microsoft.com/azure/storage/common/shared-key-authorization-prevent)). Policy assignments
-and policy exemptions belong to the platform team: participants can't create exemptions or change or remove the
-assignments (Contributor excludes `Microsoft.Authorization/*/Write` and `Microsoft.Authorization/*/Delete`, and
-the RBAC Administrator grant covers role assignments only).
+[Learn](https://learn.microsoft.com/azure/storage/common/shared-key-authorization-prevent)). The Key Vault policy
+is needed because Contributor holds `Microsoft.KeyVault/vaults/write`, which can flip `enableRbacAuthorization` and
+put the vault on access policies, outside the six-role allowlist
+([Learn](https://learn.microsoft.com/azure/key-vault/general/rbac-guide#enable-azure-rbac-permissions-on-key-vault)).
+Policy assignments and policy exemptions belong to the platform team: participants can't create exemptions or
+change or remove the assignments (Contributor excludes `Microsoft.Authorization/*/Write` and
+`Microsoft.Authorization/*/Delete`, and the RBAC Administrator grant covers role assignments only).
 
 **Participant troubleshooting and read access (§5.3) is a separate grant**, not part of the participant's
 role-assignment rights, and participants can't give it to themselves. The facilitator makes it, time-boxed, for
@@ -643,9 +655,12 @@ and sets the client-ID settings from them, §5.3; the principal IDs feed the rol
 
 **Done when:** `fmt`, `validate`, `tflint` and `checkov` are clean (or suppressions are justified); plan and
 apply succeed in the sandbox under guardrail 9 with two test participants, and M2-17 (#61, the deny for
-destructive Azure MCP tool calls) is done before that first apply; the staged Event Grid role assignment works for
-both test participants and a participant can't assign any role outside the allowed list or to any other
-principal; the Security & Identity Reviewer approves; `infra/landing-zone/README.md` covers prerequisites, quotas
+destructive Azure MCP tool calls) is done before that first apply; the staged Event Grid role assignment (M2-18,
+#63) works for both test participants and a participant can't assign any role outside the allowed list or to any
+other principal; a participant can't create or update a storage account in `rg-bx-<alias>` with Shared Key access
+or public network access enabled, can't create or update a key vault there that uses access policies instead of
+RBAC, and can't remove those policy assignments or exempt resources from them; the Security & Identity Reviewer
+approves; `infra/landing-zone/README.md` covers prerequisites, quotas
 (including the Flex Consumption regional memory quota for the cohort size, computed per scale group, summed over
 the apps, as in L-08), cost drivers, onboarding a participant and human-only teardown.
 
@@ -754,7 +769,7 @@ Order: **M0 → (M1 ∥ M2) → M3 → (M4 ∥ M5 draft) → (M6 ∥ M7) → M8*
 | M3 | Skill dry-run and gap analysis | Product owner (drives), Functions Migration Engineer (analyses) | Participant path run twice from clean clones of `main` built as a participant edition (below), in a separate, non-Squad Copilot session — whole-repo and per-function workspace variants, in Copilot CLI with the pinned Azure Skills plugin v1.2.149 and in VS Code with the GitHub Copilot for Azure extension (1.0.256), which supplies the Azure skills there and isn't the pinned plugin (Q5); the dry-run records the extension version and each client's skill output, and differences go to `docs/facilitator/skill-gap-log.md` as M3 findings, not blockers; artifacts on `dry-run/<date>`; `docs/facilitator/skill-dry-run.md` (steps, prompts, timings, run-to-run variance); `skill-gap-log.md` confirms or refutes every hypothesis in §13 with evidence; L-01 to L-03 decided and L-04 and L-09 confirmed (§12); resulting lab changes logged as maintainer ADRs in `docs/architecture/adr/` |
 | M4 | Reference solution and checkpoints | Functions Migration Engineer, Platform Engineer | `solution` branch: all six functions migrated (Node.js 24 v4 model; Java per D10), app-layer Terraform consuming the landing-zone outputs, OIDC deploy workflow on an in-network runner, `role-requests.yaml` per app, RBAC matrix; parity tests green; deployed to the sandbox; e2e smoke test passes; `labcheck verify 4`, `5` and `6` pass on it; checkpoint branches cut from real skill runs plus documented fixes; Security & Identity Reviewer approves |
 | M5 | Decision cards and ADR kit | Lab Author, Lead | D1–D12 per the §7 template with verified links and dates; "skill default" sections grounded in M3 evidence; starting positions match `solution`; ADR template; Lead and Security & Identity Reviewer approve; product owner approves the starting positions |
-| M6 | Lab guide and facilitator kit | Lab Author | Modules 0–8 per §8; prompt cookbook; KQL pack; facilitator guide (agenda, talk track, timings, demo fallbacks); environment runbook (landing zone, onboarding, quotas, cost, teardown, and an organization-readiness checklist: Copilot CLI policy, plugins and marketplaces, MCP allowlist, cloud agent, models, package-registry access); troubleshooting with at least 15 failure modes (symptom → cause → fix); `docs/customize.md` |
+| M6 | Lab guide and facilitator kit | Lab Author | Modules 0–8 per §8; prompt cookbook; KQL pack; facilitator guide (agenda, talk track, timings, demo fallbacks); environment runbook (landing zone, onboarding, quotas, cost, teardown, and an organization-readiness checklist: Copilot CLI policy, plugins and marketplaces, MCP allowlist, cloud agent, models, package-registry access); troubleshooting with at least 15 failure modes (symptom → cause → fix), including a mandatory Deny policy (§6) rejecting skill-generated storage or Key Vault IaC (H13); `docs/customize.md` |
 | M7 | Participant Copilot assets and scale kit | Lab Author, Functions Migration Engineer, Tester | §9 complete; coach agent exercised on Modules 1–6 in both clients; a before/after diff proves the standards skill changes the skill's output; `labcheck status`, `next` and `verify` (+ `decide`, P1); inventory tool and 60-function sample estate; issue form exercised with Copilot cloud agent on one simple function (PR with green parity tests) |
 | M8 | Walk-through, pilot readiness and release | Tester (walks), everyone (fixes) | Tester completes the lab as a participant from a fresh clone of the participant edition (below), using only the docs (full run in Copilot CLI; Modules 2–4 in VS Code); each module within ±20% of its time box, or the plan is updated; every documented prompt executed with the pinned versions; all `labcheck` gates pass; links re-verified; participant edition passes its release check (below) and is published; release notes; tag `v1.0.0` |
 
@@ -911,6 +926,7 @@ dry-run proves it.
 | H10 | The sync invoke becomes an unauthenticated HTTP call | D8; security review; `labcheck` check |
 | H11 | Event Grid subscription guidance is Bicep/ARM-based | Terraform equivalent in the reference; standards-skill rule |
 | H12 | A whole-repo run proposes one app that mixes Java and Node.js | D2 (one language per app) |
+| H13 | Skill-generated IaC complies with the mandatory Deny policies (no Shared Key, storage public network access Disabled, Key Vault RBAC permission model; §6). The dry run applies the generated IaC to a test participant's `rg-bx-<alias>` under guardrail 9: a clean apply confirms it; a `RequestDisallowedByPolicy` error naming one of the three assignments refutes it | Needs no change if confirmed. If refuted: a standards-skill rule, a Module 5 fix step (teach the fix, guardrail 4) and an M6 troubleshooting entry |
 
 ---
 
@@ -956,7 +972,8 @@ Rules:
 Region; naming prefix; address space; participant list; approved registries (npm, Maven, container images, OS
 packages); Copilot policies (CLI, plugins and marketplaces, MCP allowlist or registry, cloud agent, models);
 runner model; Entra permissions for app registrations; policy mode for the optional policies (`audit` or `deny`;
-the participant storage policies are always `deny`, §6); APM export target; the standards skill (`ORG-CUSTOMIZE`
+the three mandatory participant policies, for storage Shared Key, storage public network access and the Key Vault
+RBAC permission model, are always `deny`, §6); APM export target; the standards skill (`ORG-CUSTOMIZE`
 markers); the `LAB_DENYLIST` secret; the sample estate's size and mix.
 
 ---

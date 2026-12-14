@@ -136,7 +136,7 @@ The hook loads from the repository in every session, but only once you trust the
 copilot --agent squad --plugin-dir "$HOME/azure-skills-1.2.149" --yolo
 ```
 
-**After the first Azure sign-in, never use `--yolo`** (see "Sign in to Azure" below).
+**After the first Azure sign-in, manual permission mode only (no `--yolo`)** (see "Sign in to Azure" below).
 
 - Confirm folder trust when asked, and choose to remember the folder: workspace MCP servers and repository hooks
   load only in trusted folders.
@@ -176,13 +176,15 @@ copilot --agent squad --plugin-dir "$HOME/azure-skills-1.2.149" --yolo
 then, don't run `az login` or `azd auth login` on this machine: the sign-in is shared by every terminal,
 including the squad's. Before the first sign-in, do both of these; if either fails, don't sign in to Azure:
 
-1. **Check that bypass mode is blocked.** Have your Copilot administrator set
+1. **Check that bypass mode is blocked.** Manual permission mode (step 2 and below) stays the primary control; this
+   is a second layer. Preferred: have your Copilot administrator set
    `permissions.disableBypassPermissionsMode` to `"disable"` in the organization-managed settings for the machines
    used with Azure; it blocks `--yolo`, `--allow-all` and `/allow-all`
    ([GitHub Docs](https://docs.github.com/en/copilot/reference/enterprise-administrators/enterprise-managed-settings#permissions)).
-   A value in your own user `settings.json` is only a fallback: you can change it, so it isn't the control. Support
-   for this setting in Copilot CLI 1.0.125 isn't version-verified, so this live check is the gate: start a session
-   with `--yolo` and check that `/allow-all` is refused and `/permissions show` doesn't say allow-all.
+   A value in your own user `settings.json` can be changed by you, so it's accepted only as a product-owner
+   decision for that environment: record it in `.squad/decisions.md` before you sign in. Support for this setting
+   in Copilot CLI 1.0.125 isn't version-verified, so whichever value you use, this live check is the gate: start a
+   session with `--yolo` and check that `/allow-all` is refused and `/permissions show` doesn't say allow-all.
 2. **Switch to manual.** A resumed session keeps its saved permission mode. In every session you might resume
    later, run `/permissions manual` and check that `/permissions show` says manual. Never resume a session after
    sign-in that ran with `--yolo` or allow-all and wasn't switched; start a fresh session instead.
@@ -307,13 +309,13 @@ Platform Engineer: confirm az account show is the sandbox subscription, then run
 **M3 — prepare the dry-run** (you drive the dry-run yourself, outside Squad)
 
 ```text
-Functions Migration Engineer: prepare the M3 dry-run kit — a run sheet with the exact participant prompts for Modules 0–6 (Copilot CLI and VS Code), what to capture at each step (transcript, generated files, timings, the plugin version for Copilot CLI, the GitHub Copilot for Azure extension version for VS Code, and each client's skill output; differences go to docs/facilitator/skill-gap-log.md), and the hypothesis checklist H1–H12 from §13. I'll run it myself in a separate, non-Squad Copilot session from a clean clone of main built as a participant edition (bootstrap §10) and push the artifacts to dry-run/<date>.
+Functions Migration Engineer: prepare the M3 dry-run kit — a run sheet with the exact participant prompts for Modules 0–6 (Copilot CLI and VS Code), what to capture at each step (transcript, generated files, timings, the plugin version for Copilot CLI, the GitHub Copilot for Azure extension version for VS Code, and each client's skill output; differences go to docs/facilitator/skill-gap-log.md), and the hypothesis checklist H1–H13 from §13. I'll run it myself in a separate, non-Squad Copilot session from a clean clone of main built as a participant edition (bootstrap §10) and push the artifacts to dry-run/<date>.
 ```
 
 **M3 — analyse the dry-run**
 
 ```text
-I pushed dry-run/<date>. Write docs/facilitator/skill-dry-run.md and docs/facilitator/skill-gap-log.md, mark each hypothesis H1–H12 confirmed or refuted with evidence, propose decisions for L-01 to L-03, confirm or revise the decided L-04 and L-09 with evidence, and list the resulting lab changes as ADRs for my approval. Then break M4 and M5 into work items and stop for approval.
+I pushed dry-run/<date>. Write docs/facilitator/skill-dry-run.md and docs/facilitator/skill-gap-log.md, mark each hypothesis H1–H13 confirmed or refuted with evidence, propose decisions for L-01 to L-03, confirm or revise the decided L-04 and L-09 with evidence, and list the resulting lab changes as ADRs for my approval. Then break M4 and M5 into work items and stop for approval.
 ```
 
 **M4 and M5 — reference solution and decision cards**
