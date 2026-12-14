@@ -8,7 +8,7 @@ Use these versions, or newer ones, and record yours if you differ.
 - **Pin / minimum.** *Pinned* means use exactly this version. *Pinned 24.x* means any 24.x release. *Minimum* means
   this version or newer. Where a Microsoft source states a minimum, the source is linked. Where none does, the
   minimum is the version we verified.
-- **Minimum versions policy (Q6=A).** Minimums use stable releases only. Raise a minimum only when a stable release
+- **Minimum versions policy.** Minimums use stable releases only. Raise a minimum only when a stable release
   ships something this lab needs, and record that reason in this file.
 - **Verified.** The version we ran or looked up, and the date (YYYY-MM-DD). "Run" means we ran the check command on
   a workstation. "Listed" means we read it from the official release page or package index. **To verify** means
@@ -31,7 +31,7 @@ Use these versions, or newer ones, and record yours if you differ.
 | Terraform | Pinned 1.17.3 (proposed; the final value goes in `required_version` when the landing-zone Terraform is added) | `terraform version` | 1.17.3 listed, 2026-12-13. **To verify** by running: the verifying workstation had 1.13.5, which is older than the pin | [Terraform releases](https://github.com/hashicorp/terraform/releases) |
 | TFLint | Minimum 0.66.0 | `tflint --version` | 0.66.0, run, 2026-12-13 (latest listed: 0.66.0) | [TFLint releases](https://github.com/terraform-linters/tflint/releases) |
 | Checkov | **To verify** | `checkov --version` | **To verify**: not installed on the verifying workstation | [Checkov releases](https://github.com/bridgecrewio/checkov/releases) |
-| GitHub Copilot CLI | Minimum 1.0.125 (latest stable release as of 2026-12-13) | `copilot --version` | 1.0.125, run, 2026-12-13 (`--plugin-dir`, `plugin list`, `/mcp list`, `plugin install --from-github` help). 1.0.126-3, run, 2026-12-13 (pre-release) | [Copilot CLI releases](https://github.com/github/copilot-cli/releases), [CLI plugin reference](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-plugin-reference) |
+| GitHub Copilot CLI | Minimum 1.0.125 (latest stable release as of 2026-12-13) | `copilot --version` | 1.0.125, run, 2026-12-13 (`--plugin-dir`, `plugin list`, `mcp list`, `plugin install --from-github` help). 1.0.126-3, run, 2026-12-13 (pre-release) | [Copilot CLI releases](https://github.com/github/copilot-cli/releases), [CLI plugin reference](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-plugin-reference) |
 | Visual Studio Code | Minimum 1.150.0 | `code --version` | 1.150.0, run, 2026-12-13 (latest listed: 1.150.0) | [VS Code releases](https://github.com/microsoft/vscode/releases) |
 
 ## Visual Studio Code extensions
@@ -180,8 +180,8 @@ Supported shell examples below: bash/zsh (macOS, Linux, Git Bash), PowerShell (P
    copilot --plugin-dir "%USERPROFILE%\azure-skills-1.2.149" --resume
    ```
 
-   Inside the session, run `/mcp reload` then `/mcp list` (or `/mcp get azure`). In M3-02 (signed-in dry-run), verify
-   `azure` appears as `connected`.
+   Inside the session, run `/mcp reload` then `/mcp list` (or `/mcp get azure`). After you sign in, verify `azure`
+   appears as `connected`.
 
 4. If `github.com` is blocked in your network, clone the same commit from your organization's mirror and check the
    hash the same way.
@@ -205,10 +205,9 @@ copilot plugin marketplace add microsoft/azure-skills
 copilot plugin install azure@azure-skills
 ```
 
-Then run:
+If you need to reload MCP servers, run `/mcp reload` inside the Copilot CLI session. Then run:
 
 ```shell
-copilot mcp reload
 copilot mcp list
 ```
 
@@ -225,7 +224,7 @@ Installed files are under:
 | Commit | `git -C "$HOME/azure-skills-1.2.149" rev-parse HEAD` | `git -C "$HOME/azure-skills-1.2.149" rev-parse HEAD` | `git -C "%USERPROFILE%\azure-skills-1.2.149" rev-parse HEAD` | `6ba8673946c3571c5b0dcf51fe0422cc26d2ada6` |
 | Plugin version in files | `grep '"version"' "$HOME/azure-skills-1.2.149/.plugin/plugin.json"` | `Select-String '"version"' "$HOME/azure-skills-1.2.149/.plugin/plugin.json"` | `findstr /c:"\"version\"" "%USERPROFILE%\azure-skills-1.2.149\.plugin\plugin.json"` | `"version": "1.2.149"` |
 | Skill versions | `grep -m1 '^  version:' "$HOME/azure-skills-1.2.149/skills/azure-prepare/SKILL.md"` (repeat for the other three skills) | `Select-String -Pattern '^  version:' -Path "$HOME/azure-skills-1.2.149/skills/azure-prepare/SKILL.md" \| Select-Object -First 1` (repeat for the other three skills) | `findstr /b /c:"  version:" "%USERPROFILE%\azure-skills-1.2.149\skills\azure-prepare\SKILL.md"` (repeat for the other three skills) | The skill versions in the table above |
-| Azure MCP server in session | `/mcp list` | `/mcp list` | `/mcp list` | In M3-02 dry-run (signed in), `azure` listed as `connected` |
+| Azure MCP server in session | `/mcp list` | `/mcp list` | `/mcp list` | `azure` listed as `connected` (after you sign in) |
 
 If you install from marketplace instead (for policy reasons), `copilot plugin list` shows `azure@azure-skills`. That
 route is not pinned to a commit, so record the reported version in your lab notes.
@@ -233,9 +232,8 @@ route is not pinned to a commit, so record the reported version in your lab note
 ### Visual Studio Code
 
 VS Code gets the Azure skills from the GitHub Copilot for Azure extension (1.0.256), not from plugin 1.2.149, so its
-skill versions can differ from Copilot CLI. The lab accepts this (Q5=A). If VS Code behavior differs from module
-instructions, follow the module, tell your facilitator, and record the difference as an M3 finding in
-`docs/facilitator/skill-gap-log.md` (not a merge blocker).
+skill versions can differ from Copilot CLI. The lab accepts this. If VS Code behavior differs from module
+instructions, follow the module and tell your facilitator.
 
 ## Sources
 

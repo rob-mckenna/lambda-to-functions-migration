@@ -22,10 +22,10 @@ it yet.
 
 ## Azure Skills plugin pin in build sessions
 
-Target state: build sessions use the same plugin pin as participants (tag `v1.2.149`, commit
+Build sessions use the same plugin pin as participants (tag `v1.2.149`, commit
 `6ba8673946c3571c5b0dcf51fe0422cc26d2ada6`), so what maintainers see matches what a participant gets. The commands
-are in [`docs/versions.md`](../versions.md#how-the-azure-skills-plugin-is-pinned). `KICKOFF_PROMPT.md` is being
-aligned to this route in PR #58; once that lands, follow the same pin path there too.
+are in [`docs/versions.md`](../versions.md#how-the-azure-skills-plugin-is-pinned), and `KICKOFF_PROMPT.md` step 3
+uses the same `--plugin-dir` route in a separate `COPILOT_HOME` (`.copilot-squad`).
 
 The Squad session and the M3 dry-run are different sessions. The dry-run uses a clean `COPILOT_HOME` with only the
 pinned plugin, so Squad's agents, skills and `.mcp.json` entries can't reach it.
@@ -37,7 +37,8 @@ pinned plugin, so Squad's agents, skills and `.mcp.json` entries can't reach it.
   Copilot CLI sessions.
 - Any VS Code/CLI behavior difference is an M3 finding, recorded in `docs/facilitator/skill-gap-log.md`, not a merge
   blocker.
-- M3-02 dry-run check (signed-in session): run `/mcp list` and confirm the Azure MCP server is `connected`.
+- M3-02 dry-run check (signed-in session, manual permission mode only, guardrail 9): run `/mcp list` and confirm the
+  Azure MCP server is `connected`.
 
 ## `--from-github` evaluation follow-up (Lead decision)
 
