@@ -208,5 +208,15 @@
     "status": "active",
     "createdAt": "2026-12-14T02:58:06.899Z",
     "updatedAt": "2026-12-14T02:58:06.899Z"
+  },
+  {
+    "id": "76c2b508-126b-4db6-8ba4-34609a1b92af",
+    "class": "DECISION",
+    "loadGuidance": "ALWAYS",
+    "title": "#58 follow-ups — Q11–Q14 decisions",
+    "path": ".squad\\decisions\\inbox\\rob-mckenna-via-copilot-58-follow-ups-q11-q14-decisions-76c2b508.md",
+    "status": "active",
+    "createdAt": "2026-12-14T06:04:55.192Z",
+    "updatedAt": "2026-12-14T06:04:55.192Z"
   }
 ]
