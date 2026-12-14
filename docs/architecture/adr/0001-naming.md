@@ -4,6 +4,7 @@
 |---|---|
 | **Status** | Proposed |
 | **Date** | 2026-12-14 |
+| **Product-owner decisions** | Q17–Q20, 2026-12-14 (see "Decisions (product owner, Q17–Q20)") |
 | **Owner** | Lead / Migration Architect |
 | **Reviewers** | Platform Engineer (naming), Lab Author (docs), Security & Identity Reviewer (identity and network names) |
 | **Approver** | Product owner |
@@ -110,12 +111,12 @@ one landing zone in a subscription gives each its own prefix.
 **Alias.** Lowercase letters and digits only, starting with a letter. No hyphens, so the alias is a single token in
 hyphenated names and is valid inside a storage account name. The alias must not be `shared`, must not be or
 contain a reserved word ([Learn][reserved]) and must not start with `login`. Aliases are **non-identifying**
-(`p01`, `p02`, ...): they appear in resource names, logs and screenshots, so they never contain a person's name,
+(`p01`, `p02`, ...; Q19): they appear in resource names, logs and screenshots, so they never contain a person's name,
 email or employee ID. The facilitator keeps the alias-to-person mapping outside the repository.
 
 **Suffix.** Only globally scoped resources carry it: storage accounts, key vaults, function apps, the Service Bus
 namespace, the Cosmos DB account and, if N-05's hosting choice is App Service, the partner simulator's web app. It
-is derived, not random: `substr(sha256(lower(var.subscription_id)), 0, 4)`. It is therefore known at plan time,
+is derived, not random (Q18): `substr(sha256(lower(var.subscription_id)), 0, 4)`. It is therefore known at plan time,
 stable across applies, the same for every participant in a subscription and different between adopters'
 subscriptions (a 1-in-65,536 chance that two subscriptions share it; the prefix and alias must then also match for
 a collision). Hex digits can't form `-sb` or `-mgmt`, so the Service Bus namespace rule always holds. An optional
@@ -127,8 +128,9 @@ lowercase subscription ID.
 ### 2. Logical names and physical names
 
 `func-bx-java`, `func-bx-node` and `func-bx-notify` in the bootstrap, the decision cards and the diagrams are
-**logical names**: they name a role. A function app name is global, so every participant's physical app name adds
-the alias and the suffix: `func-bx-p01-java-7c2e`. The docs keep using the logical names where they mean the role.
+**logical names**: they name a role, not a resource (Q20). A function app name is global, so every participant's
+physical app name adds the alias and the suffix: `func-bx-p01-java-7c2e`. The docs keep using the logical names
+where they mean the role.
 
 Consumers never construct a physical name. The landing zone (and later the app layer) publishes names and IDs as
 Terraform outputs **keyed by role** (`java`, `node`, `notify`), not by resource name, so changing the prefix or
@@ -210,32 +212,32 @@ scope of its role assignments (§6).
 
 ### 4. Length budget
 
-The worst case uses the longest allowed tokens: prefix `labx` (4), alias `trainee042` (10), role `notify` (6) and
-suffix `9f3c` (4).
+The worst case uses the longest allowed tokens: prefix `labx` (4), alias `p000000042` (10, the `p01` form at its
+maximum length), role `notify` (6) and suffix `9f3c` (4).
 
 | Resource | Worst-case name | Arithmetic | Limit | Headroom |
 |---|---|---|---|---|
-| Storage account, data | `stlabxtrainee042d9f3c` | 2 + 4 + 10 + 1 + 4 = 21 | 24 | 3 |
-| Storage account, per-app host (reserved) | `stlabxtrainee042hnt9f3c` | 2 + 4 + 10 + 3 + 4 = 23 | 24 | 1 |
+| Storage account, data | `stlabxp000000042d9f3c` | 2 + 4 + 10 + 1 + 4 = 21 | 24 | 3 |
+| Storage account, per-app host (reserved) | `stlabxp000000042hnt9f3c` | 2 + 4 + 10 + 3 + 4 = 23 | 24 | 1 |
 | Storage account, Terraform state (N-04) | `stlabxtf9f3c` | 2 + 4 + 2 + 4 = 12 | 24 | 12 |
-| Key vault | `kv-labx-trainee042-9f3c` | 3 + 4 + 1 + 10 + 1 + 4 = 23 | 24 | 1 |
-| Function app | `func-labx-trainee042-notify-9f3c` | 5 + 4 + 1 + 10 + 1 + 6 + 1 + 4 = 32 | 32 (host ID); 60 | 0; 28 |
+| Key vault | `kv-labx-p000000042-9f3c` | 3 + 4 + 1 + 10 + 1 + 4 = 23 | 24 | 1 |
+| Function app | `func-labx-p000000042-notify-9f3c` | 5 + 4 + 1 + 10 + 1 + 6 + 1 + 4 = 32 | 32 (host ID); 60 | 0; 28 |
 | Service Bus namespace | `sbns-labx-shared-9f3c` | 5 + 4 + 1 + 6 + 1 + 4 = 21 | 50 | 29 |
 | Cosmos DB account | `cosno-labx-shared-9f3c` | 6 + 4 + 1 + 6 + 1 + 4 = 22 | 44 | 22 |
 | Container app | `ca-labx-partner` | 3 + 4 + 1 + 7 = 15 | 32 | 17 |
-| Service Bus topic | `trainee042-batch-status` | 10 + 1 + 12 = 23 | 260 | 237 |
-| Private endpoint, function app | `pep-func-labx-trainee042-notify-9f3c-sites` | 4 + 32 + 1 + 5 = 42 | 64 | 22 |
+| Service Bus topic | `p000000042-batch-status` | 10 + 1 + 12 = 23 | 260 | 237 |
+| Private endpoint, function app | `pep-func-labx-p000000042-notify-9f3c-sites` | 4 + 32 + 1 + 5 = 42 | 64 | 22 |
 
 The longest function app name is exactly 32 characters, so the runtime never truncates a host ID. Because the role
 comes before the suffix, the three apps that share a host storage account would differ within their first 32
 characters anyway. The key vault and the per-app host storage account have one character to spare, which is why
 the prefix stops at 4 characters and the alias at 10.
 
-That is tighter than the provisional landing-zone skeleton (prefix 2–8, alias 2–12). With an 8-character prefix
-and a 12-character alias, `st` + 8 + 12 = 22 leaves 2 of the 24 characters for both the purpose code and the
-suffix, and the key vault needs 3 + 8 + 1 + 12 = 24 characters before any suffix. Dropping the key vault's hyphens
-would buy 2 characters, but it would make the vault the only hyphen-free name besides storage accounts, which
-storage forces.
+That is tighter than the landing-zone skeleton's current validations (prefix 2–8, alias 2–12; Q17). With an
+8-character prefix and a 12-character alias, `st` + 8 + 12 = 22 leaves 2 of the 24 characters for both the purpose
+code and the suffix, and the key vault needs 3 + 8 + 1 + 12 = 24 characters before any suffix. Dropping the key
+vault's hyphens would buy 2 characters, but it would make the vault the only hyphen-free name besides storage
+accounts, which storage forces.
 
 ## Options considered
 
@@ -264,7 +266,7 @@ assignments on the shared Service Bus namespace and Cosmos DB account show whose
 ## Consequences
 
 - Every name fits its Azure rule for every allowed prefix and alias (§4). The validation patterns for `name_prefix`
-  and participant aliases become `^[a-z][a-z0-9]{1,3}$` and `^[a-z][a-z0-9]{1,9}$`, plus a reserved-alias check
+  and participant aliases become `^[a-z][a-z0-9]{1,3}$` and `^[a-z][a-z0-9]{1,9}$` (Q17), plus a reserved-alias check
   (`shared`, the reserved words and a `login` start).
 - Global names don't collide between adopters, and re-applies don't rename anything.
 - Outputs are keyed by role, so renaming the prefix changes values, never output keys.
@@ -288,17 +290,20 @@ assignments on the shared Service Bus namespace and Cosmos DB account show whose
   patterns above stay within the 3–50 characters Event Grid allows for topics and the 1–80 characters allowed for
   other network resources.
 
-## Open questions for the product owner
+## Decisions (product owner, Q17–Q20)
 
-1. **Length caps.** Tighten `name_prefix` from 2–8 to 2–4 characters and participant aliases from 2–12 to 2–10
-   (§4)? Recommendation: yes.
-2. **Uniqueness suffix.** A 4-character suffix derived from the subscription ID, with an override input
-   (recommended), or one of the alternatives in "Options considered"?
-3. **Non-identifying aliases.** Make `p01`, `p02`, ... the documented alias form, with the alias-to-person mapping
-   kept outside the repository? Recommendation: yes.
-4. **Bootstrap wording.** Clarify in §5.2 and §6 that `func-bx-java`, `func-bx-node` and `func-bx-notify` are
-   logical app names (roles), that physical names follow this ADR and that the identities are named
-   `id-bx-<alias>-<role>`? Recommendation: yes, as a separate bootstrap change.
+The product owner answered the open naming questions on 2026-12-14. This ADR stays Proposed until its reviews pass.
+
+1. **Q17: Length caps.** `name_prefix` is 2–4 characters (`^[a-z][a-z0-9]{1,3}$`) and participant aliases are
+   2–10 characters (`^[a-z][a-z0-9]{1,9}$`), as §4 requires. The landing-zone validations (still 2–8 and 2–12)
+   change in a follow-up.
+2. **Q18: Uniqueness suffix.** Global names carry 4 hex characters taken from `sha256(lower(subscription_id))`,
+   with a `name_suffix` input that overrides it (§1).
+3. **Q19: Non-identifying aliases.** Neutral aliases in the form `p01`, `p02`, ... are the documented form. The
+   facilitator keeps the alias-to-person mapping outside the repository.
+4. **Q20: Bootstrap wording.** `func-bx-java`, `func-bx-node` and `func-bx-notify` name roles, not literal
+   resource names (§2). `SQUAD_BOOTSTRAP.md` §5.2 and §6 are clarified in a separate change, not in this ADR's
+   change.
 
 ## References
 
