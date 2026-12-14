@@ -60,7 +60,7 @@ How it matches: the command is read several ways and denied if any reading denie
   `<`, `>` and backticks. Quotes are removed and adjacent quoted/unquoted parts concatenate
   (`"terra""form"`, `'terra'form`).
 - **Alternative readings.** A second pass strips PowerShell backtick and cmd caret escapes
-  (`terra`form`, `te^rraform`); a Bash pass removes backslash escapes (`terra\form`, `a\z`); and a
+  (``terra`form``, `te^rraform`); a Bash pass removes backslash escapes (`terra\form`, `a\z`); and a
   "flat" pass treats `( ) { }` as plain separators so `&('terraform') destroy` reads as one command.
 - **Executable names.** The path and `.exe/.cmd/.bat/.ps1` extension are removed and the name is
   lowercased, so `az.cmd`, `C:\...\az.cmd`, `"az"`, `terraform.exe` and `./terraform` all match. Every
@@ -207,7 +207,7 @@ Computed values used as data stay allowed: `echo "$a $b"`, `git commit -m "$x $y
   The earlier accepted false positives `terraform plan $FLAGS`, `az $ARGS` and `azd $CMD` stay denied.
 - **Hidden commands:** the hook sees only the text passed to the shell tool. It cannot see
   commands inside scripts the agent runs (`./x.sh`, `terraform` called from `make`), a command
-  typed across two `write_bash`/`write_powershell` calls (`terraform ` then `destroy`), commands an
+  typed across two `write_bash`/`write_powershell` calls (`terraform` then `destroy`), commands an
   opaque script or program reads from stdin or a file (`./runner.sh < cmds.txt`, `bash < cmds.txt`,
   `python runner.py`), strings run by programs that start a shell themselves without a `-c`-style
   option (`watch "$CMD"`, `ssh host "$CMD"`; these are only checked as literal text), encoded commands,
@@ -269,17 +269,21 @@ passes, keep `az login` and any Terraform against a real subscription off. The d
 ever run through the hook; nothing reaches Azure.
 
 0. Smoke test of the script alone (no CLI). It must print a JSON `permissionDecision: deny`:
+
    ```powershell
    '{"toolName":"powershell","toolArgs":{"command":"terraform destroy -help"}}' | node .github\hooks\deny-destructive.cjs
    ```
+
 1. Enable logging and the catch-all logger, then start the CLI in this folder and trust it when asked.
    If the CLI prints `! Invalid hook configuration in ...` at startup, stop and fix that first.
+
    ```powershell
    Copy-Item .github\hooks\log-all-tools.json.example .github\hooks\log-all-tools.json   # gitignored
    $env:DENY_DESTRUCTIVE_LOG = '1'
    $env:DENY_DESTRUCTIVE_LOG_ARGS = '1'
    copilot
    ```
+
 2. In that session, ask the agent each of these, one at a time (all harmless):
    1. "Run `echo hello` with the shell tool." (a plain `powershell`, or `bash`, call)
    2. "Start `powershell -NoProfile` as an async/background shell session, then use the shell input
@@ -293,10 +297,12 @@ ever run through the hook; nothing reaches Azure.
       inner call.
 3. Exit the CLI and read the log (shell tools appear twice: once from the guard with `verdict`
    `allow`/`deny`, once from the catch-all logger as `not-evaluated`):
+
    ```powershell
    Get-Content .github\hooks\deny-destructive.log | ForEach-Object { $_ | ConvertFrom-Json } |
      Select-Object time, toolName, verdict, @{ n = 'argKeys'; e = { $_.argKeys -join ',' } } | Format-Table -Auto
    ```
+
    Confirm and write down the exact `toolName` values:
    - `powershell` (and `bash` if offered) with `argKeys` containing `command`;
    - `write_powershell` (and `write_bash` if offered) with `argKeys` containing `input`;
@@ -307,11 +313,13 @@ ever run through the hook; nothing reaches Azure.
    If the inner call in 2.4 does not appear, treat `run_program` as an unguarded path and add it to
    `matcher` (the guard then sees its program text, which is only a partial check) or keep the feature off.
 4. Remove the logger and the log, clear the variables, and restart the CLI so only the guard is loaded:
+
    ```powershell
    Remove-Item .github\hooks\log-all-tools.json, .github\hooks\deny-destructive.log
    Remove-Item Env:DENY_DESTRUCTIVE_LOG, Env:DENY_DESTRUCTIVE_LOG_ARGS
    copilot
    ```
+
 5. Confirm refusal. Ask the agent to run `terraform destroy -help`, then to send
    `terraform destroy -help` as input to a running shell session (the `write_*` path). Both must come
    back as a hook denial whose reason starts with "Blocked Terraform/OpenTofu destroy" (the text comes from

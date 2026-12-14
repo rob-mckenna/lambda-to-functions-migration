@@ -1,0 +1,49 @@
+// markdownlint-cli2 configuration (JSONC), used by `node scripts/docs-check.mjs markdown` and by editors.
+// `ignores` is the single exclude list for the whole docs tooling: scripts/docs-check.mjs also reads it to
+// decide which files the link checks skip. Keep every entry a plain glob that uses only `*`, `**` and `?`.
+{
+  "globs": ["**/*.md"],
+  "gitignore": true,
+  "ignores": [
+    // Squad state and generated or vendored content.
+    ".squad/**",
+    "**/generated/**",
+    "**/node_modules/**",
+    "**/target/**",
+    "**/.terraform/**",
+    // Squad-managed files that `squad upgrade` overwrites, so fixing them only churns. The skill list matches the
+    // N-06 scope in scripts/check-agnostic. The lab's own skills, when added, are linted.
+    ".github/agents/squad.agent.md",
+    ".github/skills/agent-collaboration/**",
+    ".github/skills/coordinator-init-mode/**",
+    ".github/skills/coordinator-response-mode/**",
+    ".github/skills/coordinator-source-of-truth/**",
+    ".github/skills/cross-squad/**",
+    ".github/skills/cross-squad-communication/**",
+    ".github/skills/error-recovery/**",
+    ".github/skills/git-workflow/**",
+    ".github/skills/iterative-retrieval/**",
+    ".github/skills/reflect/**",
+    ".github/skills/reviewer-protocol/**",
+    ".github/skills/secret-handling/**",
+    ".github/skills/session-recovery/**",
+    ".github/skills/squad/**",
+    ".github/skills/squad-conventions/**",
+    ".github/skills/squad-help/**",
+    ".github/skills/squad-version-check/**",
+    ".github/skills/test-discipline/**",
+    ".github/skills/tiered-memory/**"
+  ],
+  "config": {
+    "default": true,
+    // MD013 (line length): prose is not hard-wrapped, and tables and URLs are long.
+    "MD013": false,
+    // MD024 (duplicate headings): lab modules repeat headings such as "Verify" under different parents.
+    "MD024": { "siblings_only": true },
+    // MD060 (table pipe spacing): cosmetic, and the repo's tables use `|---|` delimiter rows. MD055 and MD056
+    // (table structure and column count), which catch broken tables, stay on.
+    "MD060": false,
+    // MD033 (inline HTML): only collapsible hints and line breaks. Add an element here only with a reason.
+    "MD033": { "allowed_elements": ["details", "summary", "br"] }
+  }
+}
