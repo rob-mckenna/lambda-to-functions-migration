@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "rules": [
+    {
+      "id": "bootstrap-pattern-definitions",
+      "pathRegex": "^SQUAD_BOOTSTRAP\\.md$",
+      "lineRegex": "LAB_DENYLIST|check-agnostic|email addresses|GUIDs outside documented placeholders|\\*\\.sharepoint\\.com|internal host names|all-zeros GUID|Copilot-Session UUID"
+    },
+    {
+      "id": "script-pattern-definitions",
+      "pathRegex": "^scripts/check-agnostic$",
+      "lineRegex": "email-address|sharepoint-host|internal-host|DEFAULT_DENYLIST_ENV|Copilot-Session"
+    },
+    {
+      "id": "example-domain",
+      "matchRegex": "example\\.com",
+      "matchFlags": "i"
+    },
+    {
+      "id": "all-zeros-guid",
+      "ruleId": "guid",
+      "matchRegex": "^00000000-0000-0000-0000-000000000000$",
+      "matchFlags": "i"
+    },
+    {
+      "id": "copilot-noreply-trailer",
+      "lineRegex": "^Co-authored-by:\\s*Copilot\\s*<223556219\\+Copilot@users\\.noreply\\.github\\.com>$",
+      "lineFlags": "i"
+    },
+    {
+      "id": "copilot-session-trailer",
+      "ruleId": "guid",
+      "lineRegex": "^Copilot-Session:\\s*[0-9A-Fa-f-]{36}$"
+    },
+    {
+      "id": "license-copyright-line",
+      "pathRegex": "^LICENSE$",
+      "lineRegex": "^Copyright \\(c\\) 2026 Rob McKenna$"
+    }
+  ]
+}

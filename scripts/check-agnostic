@@ -1,0 +1,366 @@
+#!/usr/bin/env node
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+
+const SCRIPT_DIR = __dirname;
+const DEFAULT_ALLOWLIST_PATH = path.join(SCRIPT_DIR, 'check-agnostic.allowlist.json');
+const DEFAULT_DENYLIST_ENV = 'LAB_DENYLIST';
+
+const GENERIC_RULES = [
+  {
+    id: 'email-address',
+    description: 'email address',
+    regex: /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi,
+  },
+  {
+    id: 'guid',
+    description: 'GUID',
+    regex: /\b[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}\b/gi,
+  },
+  {
+    id: 'sharepoint-host',
+    description: '*.sharepoint.com host',
+    regex: /\b(?:https?:\/\/)?(?:[A-Z0-9-]+\.)+sharepoint\.com\b/gi,
+  },
+  {
+    id: 'internal-host',
+    description: 'internal host name',
+    regex: /\b(?:[A-Z0-9-]+\.)+(?:internal|corp|local|lan|home|intra|private)\b/gi,
+  },
+];
+
+function printHelp() {
+  process.stdout.write(
+    [
+      'Usage: node scripts/check-agnostic [options] [path]',
+      '',
+      'Options:',
+      '  --allowlist <path>       Path to allowlist JSON file',
+      '  --denylist-file <path>   Read denylist terms from file',
+      `  --denylist-env <name>    Environment variable for denylist text (default: ${DEFAULT_DENYLIST_ENV})`,
+      '  --participant-edition    Scan in participant-edition mode (no N-06 skips)',
+      '  --commit-messages        Also scan git commit message bodies',
+      '  --commit-range <range>   Revision/range for commit scan (default: HEAD when enabled)',
+      '  --help                   Show this help',
+      '',
+      'Denylist terms can be separated by commas or newlines.',
+    ].join('\n'),
+  );
+}
+
+function parseArgs(argv) {
+  const options = {
+    targetPath: process.cwd(),
+    allowlistPath: DEFAULT_ALLOWLIST_PATH,
+    denylistFile: process.env.LAB_DENYLIST_FILE || '',
+    denylistEnv: DEFAULT_DENYLIST_ENV,
+    participantEdition: false,
+    commitMessages: false,
+    commitRange: '',
+  };
+
+  const positional = [];
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--help' || arg === '-h') {
+      options.help = true;
+      continue;
+    }
+    if (arg === '--participant-edition') {
+      options.participantEdition = true;
+      continue;
+    }
+    if (arg === '--commit-messages') {
+      options.commitMessages = true;
+      continue;
+    }
+    if (arg === '--allowlist' || arg === '--denylist-file' || arg === '--denylist-env' || arg === '--commit-range') {
+      const value = argv[i + 1];
+      if (!value) {
+        throw new Error(`Missing value for ${arg}`);
+      }
+      i += 1;
+      if (arg === '--allowlist') options.allowlistPath = value;
+      if (arg === '--denylist-file') options.denylistFile = value;
+      if (arg === '--denylist-env') options.denylistEnv = value;
+      if (arg === '--commit-range') options.commitRange = value;
+      continue;
+    }
+    if (arg.startsWith('-')) {
+      throw new Error(`Unknown option: ${arg}`);
+    }
+    positional.push(arg);
+  }
+
+  if (positional.length > 1) {
+    throw new Error('Only one optional path argument is supported');
+  }
+  if (positional.length === 1) {
+    options.targetPath = positional[0];
+  }
+  return options;
+}
+
+function normalizeRelative(filePath) {
+  return filePath.split(path.sep).join('/');
+}
+
+function compileMaybeRegex(source, flags) {
+  if (!source) return null;
+  return new RegExp(source, flags || '');
+}
+
+function loadAllowlist(allowlistPath) {
+  const fullPath = path.resolve(allowlistPath);
+  const parsed = JSON.parse(fs.readFileSync(fullPath, 'utf8'));
+  if (!parsed || !Array.isArray(parsed.rules)) {
+    throw new Error(`Allowlist ${fullPath} must contain a "rules" array`);
+  }
+
+  return parsed.rules.map((entry, index) => {
+    const prepared = {
+      id: entry.id || `rule-${index + 1}`,
+      ruleId: entry.ruleId || null,
+      pathRegex: compileMaybeRegex(entry.pathRegex, entry.pathFlags),
+      lineRegex: compileMaybeRegex(entry.lineRegex, entry.lineFlags),
+      matchRegex: compileMaybeRegex(entry.matchRegex, entry.matchFlags),
+    };
+    if (!prepared.ruleId && !prepared.pathRegex && !prepared.lineRegex && !prepared.matchRegex) {
+      throw new Error(`Allowlist entry #${index + 1} has no match conditions`);
+    }
+    return prepared;
+  });
+}
+
+function parseDenylistText(raw) {
+  return raw
+    .split(/\r?\n|,/)
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0 && !item.startsWith('#'));
+}
+
+function loadDenylist(options) {
+  if (options.denylistFile) {
+    const fromFile = fs.readFileSync(path.resolve(options.denylistFile), 'utf8');
+    return { terms: parseDenylistText(fromFile), source: 'file', skipped: false };
+  }
+
+  const raw = process.env[options.denylistEnv];
+  if (!raw || raw.trim().length === 0) {
+    return { terms: [], source: 'env', skipped: true };
+  }
+
+  return { terms: parseDenylistText(raw), source: 'env', skipped: false };
+}
+
+function shouldSkip(relativePath, participantEdition) {
+  const rel = normalizeRelative(relativePath);
+  if (rel.startsWith('.git/')) return true;
+
+  if (!participantEdition) {
+    if (rel.startsWith('.squad/')) return true;
+    if (rel.startsWith('.github/skills/')) return true;
+    if (rel.startsWith('.copilot/skills/')) return true;
+  }
+
+  return false;
+}
+
+function listFiles(root, participantEdition) {
+  const queue = [path.resolve(root)];
+  const files = [];
+
+  while (queue.length > 0) {
+    const current = queue.pop();
+    const entries = fs.readdirSync(current, { withFileTypes: true });
+    for (const entry of entries) {
+      const full = path.join(current, entry.name);
+      const relative = path.relative(root, full);
+      if (shouldSkip(relative, participantEdition)) {
+        continue;
+      }
+      if (entry.isDirectory()) {
+        queue.push(full);
+      } else if (entry.isFile()) {
+        files.push(full);
+      }
+    }
+  }
+
+  return files;
+}
+
+function isTextFile(contentBuffer) {
+  return !contentBuffer.includes(0);
+}
+
+function isAllowed(finding, allowlist) {
+  return allowlist.some((entry) => {
+    if (entry.ruleId && entry.ruleId !== finding.ruleId) return false;
+    if (entry.pathRegex && !entry.pathRegex.test(finding.path)) return false;
+    if (entry.lineRegex && !entry.lineRegex.test(finding.lineText)) return false;
+    if (entry.matchRegex && !entry.matchRegex.test(finding.matchText)) return false;
+    return true;
+  });
+}
+
+function scanText({ sourceKind, sourceId, text }, rules, allowlist) {
+  const findings = [];
+  const lines = text.split(/\r?\n/);
+  for (let index = 0; index < lines.length; index += 1) {
+    const lineNumber = index + 1;
+    const line = lines[index];
+    for (const rule of rules) {
+      rule.regex.lastIndex = 0;
+      let match = rule.regex.exec(line);
+      while (match) {
+        const finding = {
+          sourceKind,
+          sourceId,
+          path: sourceId,
+          line: lineNumber,
+          column: match.index + 1,
+          ruleId: rule.id,
+          lineText: line,
+          matchText: match[0],
+        };
+        if (!isAllowed(finding, allowlist)) {
+          findings.push(finding);
+        }
+        if (match[0].length === 0) {
+          break;
+        }
+        match = rule.regex.exec(line);
+      }
+    }
+  }
+  return findings;
+}
+
+function buildRules(denylistTerms) {
+  const denyRules = denylistTerms.map((term, index) => ({
+    id: `denylist-${index + 1}`,
+    description: 'denylist term',
+    regex: new RegExp(escapeRegExp(term), 'gi'),
+    redact: true,
+  }));
+  return [...GENERIC_RULES, ...denyRules];
+}
+
+function escapeRegExp(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function scanFiles(root, rules, allowlist, participantEdition) {
+  const findings = [];
+  const files = listFiles(root, participantEdition);
+  for (const file of files) {
+    const content = fs.readFileSync(file);
+    if (!isTextFile(content)) continue;
+    const relative = normalizeRelative(path.relative(root, file));
+    findings.push(...scanText({ sourceKind: 'file', sourceId: relative, text: content.toString('utf8') }, rules, allowlist));
+  }
+  return findings;
+}
+
+function getCommitMessages(root, commitRange) {
+  const args = ['--no-pager', 'log', '--format=%H%x00%B%x00'];
+  if (commitRange && commitRange.trim().length > 0) {
+    args.push(commitRange);
+  } else {
+    args.push('HEAD');
+  }
+
+  const result = spawnSync('git', args, { cwd: root, encoding: 'utf8' });
+  if (result.status !== 0) {
+    throw new Error(`Unable to read commit messages: ${result.stderr.trim() || `git exited ${result.status}`}`);
+  }
+
+  const chunks = result.stdout.split('\0').filter((item) => item.length > 0);
+  const commits = [];
+  for (let i = 0; i < chunks.length; i += 2) {
+    const sha = chunks[i];
+    const body = chunks[i + 1] || '';
+    commits.push({ sha, body });
+  }
+  return commits;
+}
+
+function scanCommitMessages(root, rules, allowlist, commitRange) {
+  const findings = [];
+  const commits = getCommitMessages(root, commitRange);
+  for (const commit of commits) {
+    const sourceId = `commit:${commit.sha.slice(0, 12)}`;
+    findings.push(...scanText({ sourceKind: 'commit', sourceId, text: commit.body }, rules, allowlist));
+  }
+  return findings;
+}
+
+function summarize(findings, denylistLoaded) {
+  const parts = [];
+  if (findings.length === 0) {
+    parts.push('check-agnostic: no violations found.');
+    if (denylistLoaded.skipped) {
+      parts.push(`warning: ${DEFAULT_DENYLIST_ENV} not set; denylist checks skipped.`);
+    }
+    return { ok: true, text: `${parts.join('\n')}\n` };
+  }
+
+  const bySource = new Map();
+  for (const finding of findings) {
+    const key = `${finding.path}:${finding.line}`;
+    if (!bySource.has(key)) {
+      bySource.set(key, []);
+    }
+    bySource.get(key).push(finding.ruleId);
+  }
+
+  parts.push(`check-agnostic: found ${findings.length} violation(s).`);
+  if (denylistLoaded.skipped) {
+    parts.push(`warning: ${DEFAULT_DENYLIST_ENV} not set; denylist checks skipped.`);
+  }
+
+  const sortedKeys = [...bySource.keys()].sort((a, b) => a.localeCompare(b));
+  for (const key of sortedKeys) {
+    const ruleList = [...new Set(bySource.get(key))].sort().join(', ');
+    parts.push(` - ${key} [${ruleList}]`);
+  }
+
+  parts.push('Note: denylist terms are intentionally redacted from output.');
+  return { ok: false, text: `${parts.join('\n')}\n` };
+}
+
+function main() {
+  const options = parseArgs(process.argv.slice(2));
+  if (options.help) {
+    printHelp();
+    return 0;
+  }
+
+  const root = path.resolve(options.targetPath);
+  if (!fs.existsSync(root) || !fs.statSync(root).isDirectory()) {
+    throw new Error(`Path is not a directory: ${root}`);
+  }
+
+  const allowlist = loadAllowlist(path.resolve(options.allowlistPath));
+  const denylistLoaded = loadDenylist(options);
+  const rules = buildRules(denylistLoaded.terms);
+
+  const findings = [
+    ...scanFiles(root, rules, allowlist, options.participantEdition),
+    ...(options.commitMessages ? scanCommitMessages(root, rules, allowlist, options.commitRange) : []),
+  ];
+
+  const summary = summarize(findings, denylistLoaded);
+  process.stdout.write(summary.text);
+  return summary.ok ? 0 : 1;
+}
+
+try {
+  process.exitCode = main();
+} catch (error) {
+  process.stderr.write(`check-agnostic: ${error.message}\n`);
+  process.exitCode = 2;
+}
