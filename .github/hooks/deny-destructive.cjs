@@ -30,16 +30,40 @@ const AZD_VALUE_FLAGS = new Set(['c', 'cwd', 'e', 'environment', 'trace-log-file
 // Programs that build another command's arguments from stdin or a list: xargs, GNU parallel and look-alikes.
 // Their stdin is invisible here, so dispatching to a protected CLI is denied outright.
 const DISPATCHERS = new Set(['xargs', 'parallel', 'rush', 'gargs']);
+// Dispatcher options known to take a value (xargs, GNU/BSD xargs, GNU parallel, rush). An option
+// not listed here or in DISPATCH_NO_VALUE_FLAGS is assumed to take one, so its value cannot hide the program.
 const DISPATCH_VALUE_FLAGS = new Set([
-  'I', 'i', 'n', 'L', 'l', 'P', 'd', 'a', 'E', 'e', 's', 'R', 'S', 'j', 'N',
+  'I', 'i', 'J', 'n', 'L', 'l', 'P', 'd', 'a', 'E', 'e', 's', 'R', 'S', 'j', 'N', 'W',
   'max-args', 'max-procs', 'max-lines', 'max-chars', 'delimiter', 'arg-file', 'replace', 'eof', 'jobs', 'sshlogin', 'colsep', 'results',
+  'wd', 'workdir', 'tmpdir', 'tempdir', 'joblog', 'timeout', 'retries', 'delay', 'halt', 'env', 'sshloginfile', 'slf',
+  'basefile', 'bf', 'tagstring', 'tag-string', 'load', 'memfree', 'nice', 'rpl', 'header', 'limit', 'process-slot-var',
+]);
+const DISPATCH_NO_VALUE_FLAGS = new Set([
+  '0', 'r', 't', 'p', 'x', 'X', 'm', 'q', 'k',
+  'null', 'no-run-if-empty', 'verbose', 'interactive', 'exit', 'open-tty', 'show-limits', 'keep-order', 'ungroup',
+  'line-buffer', 'lb', 'tag', 'dry-run', 'progress', 'bar', 'eta', 'quote', 'pipe', 'nonall', 'onall',
 ]);
 const DISPATCH_WRAPPERS = new Set(['sudo', 'doas', 'env', 'command', 'exec', 'time', 'nohup', 'nice', 'stdbuf', 'builtin']);
-const SHELL_INTERPRETERS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish', 'pwsh', 'powershell', 'cmd']);
-const MAX_DISPATCH_WINDOW = 64;
+// Programs that never run another program. A dispatcher running one of these may mention a protected CLI
+// as plain data (`xargs grep -n terraform`); any other program counts as dispatching it.
+const LEAF_PROGRAMS = new Set([
+  'echo', 'printf', 'grep', 'egrep', 'fgrep', 'rg', 'cat', 'ls', 'cp', 'mv', 'rm', 'mkdir', 'rmdir', 'touch', 'wc',
+  'head', 'tail', 'sort', 'uniq', 'cut', 'tr', 'basename', 'dirname', 'stat', 'file', 'chmod', 'chown', 'ln', 'du',
+  'md5sum', 'sha1sum', 'sha256sum', 'realpath', 'readlink', 'true', 'false', 'write-host', 'write-output',
+]);
+const POSIX_SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish']);
+const SHELL_INTERPRETERS = new Set([...POSIX_SHELLS, 'pwsh', 'powershell', 'cmd']);
+// pwsh/powershell options whose next token is a value, not the command.
+const PWSH_VALUE_FLAGS = new Set([
+  'executionpolicy', 'ep', 'ex', 'workingdirectory', 'wd', 'wo', 'outputformat', 'of', 'o', 'inputformat', 'if', 'in',
+  'windowstyle', 'w', 'configurationname', 'config', 'settingsfile', 'settings', 'version', 'v', 'psconsolefile',
+  'custompipename', 'encodedcommand', 'e', 'ec', 'encodedarguments', 'ea',
+]);
 
-// `%VAR%` (cmd), `%i`/`%%i` (cmd for-loop variable) and `!VAR!` (cmd delayed expansion, /v:on) expand at run time.
-const CMD_EXPANSION = /%[A-Za-z_][\w.()-]*%|(?<![\w%])%%?[A-Za-z](?![\w%])|![A-Za-z_]\w*!/;
+// Run-time expansions in cmd: `%VAR%` and `!VAR!` (delayed expansion, /v:on) including the substring and
+// replacement modifiers (`!VAR:~0,9!`, `%VAR:old=new%`), `%i`/`%%i` for-loop variables, and, conservatively,
+// any token that starts with `%` or `!` followed by more text (`%~dp0`, `%1`, `!a b!` split by the lexer).
+const CMD_EXPANSION = /%[^%\s]+%|(?<![\w%])%%?[A-Za-z](?![\w%])|![^!\s]+!|^[!%](?=[^\s!%])/;
 // Characters that make a preceding `$` a variable or substitution ($x, ${x}, $(x), $?, $@, $1).
 const EXPANSION_START = /[A-Za-z_{(?@*#!0-9]/;
 
@@ -152,6 +176,10 @@ function lex(command, options = {}) {
       }
       quote = ch;
       quoted = true;
+    } else if (ch === '{' && next === '}') {
+      // `{}` is a literal word (xargs -I {}, find -exec ... {}), not a group.
+      text += '{}';
+      i += 1;
     } else if (flatMode && '(){}'.includes(ch)) {
       endToken();
     } else if (ch === '\n' || ch === '\r' || STATEMENT_BREAKS.has(ch)) {
@@ -213,7 +241,7 @@ function canBe(token, word) {
 }
 
 const DYNAMIC_REASON =
-  ' A runtime-generated argument ($VAR, ${...}, $(...), backticks, %VAR%, !VAR!) could be the destructive word, so it is blocked; ' +
+  ' A runtime-generated argument ($VAR, ${...}, $(...), backticks, %VAR%, !VAR!, !VAR:~0,9!) could be the destructive word, so it is blocked; ' +
   'spell the subcommand out (variables are fine as flag values, e.g. -var name=$X).';
 
 // A computed token that can become the subcommand or a -destroy flag. Variables in a value
@@ -335,68 +363,165 @@ function evaluateAzd(args) {
   return ALLOW;
 }
 
-// Is a protected CLI (terraform, tofu, az, azd) the program a dispatcher runs? Walks past the
-// dispatcher's own flags and wrappers; for a shell (`xargs sh -c '...'`) any later token that
-// names a protected CLI counts, since the dispatcher substitutes stdin into that string.
-function dispatchesProtectedCli(tokens, exes, start) {
-  const limit = Math.min(tokens.length, start + 1 + MAX_DISPATCH_WINDOW);
-  let skipValue = false;
-  for (let k = start + 1; k < limit; k += 1) {
-    if (isProtectedName(exes[k])) {
+// Does this dispatcher option consume the next word? Inside a wrapper (sudo -u user, env -u NAME) any
+// option may, since their grammars differ; for the dispatcher itself unknown options are assumed to.
+function dispatchFlagTakesValue(text, inDispatcher) {
+  if (text === '--' || text.includes('=')) {
+    return false;
+  }
+  if (!inDispatcher) {
+    return true;
+  }
+  const name = text.replace(/^-+/, '');
+  if (DISPATCH_VALUE_FLAGS.has(name)) {
+    return true;
+  }
+  if (DISPATCH_NO_VALUE_FLAGS.has(name)) {
+    return false;
+  }
+  if (!text.startsWith('--') && name.length > 1) {
+    // `-n1`, `-I{}`, `-P4` carry their value; `-0r` clusters value-less switches.
+    if (DISPATCH_VALUE_FLAGS.has(name[0]) || [...name].every((c) => DISPATCH_NO_VALUE_FLAGS.has(c))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// Does any word from `from` up to the next dispatcher name a protected CLI (also inside a quoted script)?
+function namesProtectedCli(tokens, exes, from) {
+  for (let m = from; m < tokens.length && !DISPATCHERS.has(exes[m]); m += 1) {
+    if (tokens[m].text.split(/[\s;&|(){}<>`$"'=,]+/).some((word) => isProtectedName(exeName(word)))) {
       return true;
     }
-    if (skipValue) {
-      skipValue = false;
-      // In `xargs -I {} sh -c ...` the value `{}` vanishes from the token list, so a value-looking
-      // interpreter or wrapper is the command itself.
-      if (!SHELL_INTERPRETERS.has(exes[k]) && !DISPATCH_WRAPPERS.has(exes[k])) {
-        continue;
-      }
-    }
-    const text = tokens[k].text;
-    if (text.startsWith('-')) {
-      skipValue = !text.includes('=') && DISPATCH_VALUE_FLAGS.has(text.replace(/^-+/, ''));
-      continue;
-    }
-    if (isAssignmentWord(text) || DISPATCH_WRAPPERS.has(exes[k])) {
-      continue;
-    }
-    if (SHELL_INTERPRETERS.has(exes[k])) {
-      for (let m = k + 1; m < limit; m += 1) {
-        if (DISPATCHERS.has(exes[m])) {
-          break;
-        }
-        if (tokens[m].text.split(/[\s;&|(){}<>`$"']+/).some((word) => isProtectedName(exeName(word)))) {
-          return true;
-        }
-      }
-    }
-    return false;
   }
   return false;
 }
 
+// The string xargs/parallel substitute stdin into: -I R, -J R, -iR, --replace=R, or the {} / % defaults.
+function replaceStringOf(text, next) {
+  const m = /^(?:-([IJi])(.*)|--replace(?:=(.*))?)$/.exec(text);
+  if (!m) {
+    return null;
+  }
+  const attached = m[1] ? m[2] : m[3];
+  if (attached) {
+    return attached;
+  }
+  return m[1] === 'i' || (!m[1] && m[3] === undefined) ? '{}' : next ? next.text : null;
+}
+
+// Stdin supplies the program itself: `xargs -I{} {} ...`, or the first word of `sh -c '{} ...'`.
+function isPlaceholderWord(word, replace) {
+  return /[{%]/.test(word) || (replace !== null && replace !== '' && word.includes(replace));
+}
+
+function shellCodeStartsWithPlaceholder(tokens, exes, from, replace) {
+  for (let m = from; m < tokens.length && !DISPATCHERS.has(exes[m]); m += 1) {
+    if (/^(?:-[a-z]*c[a-z]*|\/[ckr]|-command)$/i.test(tokens[m].text) && tokens[m + 1]) {
+      const first = tokens[m + 1].text.trim().split(/[\s;&|()]+/)[0];
+      return isPlaceholderWord(first, replace);
+    }
+  }
+  return false;
+}
+
+// Is a protected CLI (terraform, tofu, az, azd) the program a dispatcher runs, or could it be? Walks past
+// the dispatcher's options, wrappers (sudo, env, nice ...) and their options. A word that may be an option's
+// value is skipped, never taken as the program. Once the program is found, only a leaf program (echo, grep ...)
+// is allowed to mention a protected CLI; any other program (a shell, timeout, an unknown wrapper) is denied
+// if a protected CLI is named anywhere after it, and a program (or shell code) that starts with the
+// replacement string is denied because stdin chooses it. Each walk stops at the next dispatcher, so the scan is linear.
+function dispatchesProtectedCli(tokens, exes, start) {
+  let inDispatcher = true;
+  let valueSlot = false;
+  let replace = null;
+  for (let k = start + 1; k < tokens.length && !DISPATCHERS.has(exes[k]); k += 1) {
+    if (isProtectedName(exes[k])) {
+      return true;
+    }
+    const text = tokens[k].text;
+    const maybeValue = valueSlot;
+    valueSlot = false;
+    if (text.startsWith('-') && text !== '-') {
+      valueSlot = dispatchFlagTakesValue(text, inDispatcher);
+      if (inDispatcher) {
+        replace = replaceStringOf(text, tokens[k + 1]) ?? replace;
+      }
+      continue;
+    }
+    if (DISPATCH_WRAPPERS.has(exes[k])) {
+      inDispatcher = false;
+      continue;
+    }
+    // In `xargs -i sh -c ...` the shell is the command even though it sits in a value slot.
+    if ((maybeValue && !SHELL_INTERPRETERS.has(exes[k])) || isAssignmentWord(text)) {
+      continue;
+    }
+    if (isPlaceholderWord(text, replace)) {
+      return true;
+    }
+    if (SHELL_INTERPRETERS.has(exes[k]) && shellCodeStartsWithPlaceholder(tokens, exes, k + 1, replace)) {
+      return true;
+    }
+    return LEAF_PROGRAMS.has(exes[k]) ? false : namesProtectedCli(tokens, exes, k + 1);
+  }
+  return false;
+}
+
+const POSIX_COMMAND_FLAG = /^-[a-z]*c[a-z]*$/i;
+// su -c, flock -c, runuser -c, script -c ...: the next word is a command string (but not terraform -chdir).
+const WRAPPER_COMMAND_FLAG = /^(?:-[a-z]?c|--command)$/i;
+
+// The shell that will parse a quoted argument: the nearest interpreter or eval before it, a `-c` option
+// (su -c, flock -c ...), or plain text when the string is just data for an ordinary program.
+function shellOf(exe) {
+  if (POSIX_SHELLS.has(exe) || exe === 'eval') {
+    return 'bash';
+  }
+  if (exe === 'pwsh' || exe === 'powershell' || exe === 'invoke-expression' || exe === 'iex') {
+    return 'powershell';
+  }
+  return exe === 'cmd' ? 'cmd' : null;
+}
+
 function evaluateStatement(tokens, depth) {
-  for (const token of tokens) {
+  const exes = tokens.map((token) => (token.text.startsWith('-') ? '' : exeName(token.text)));
+  // codeShell: the shell that will parse a quoted argument as code; 'text' while it is only data.
+  let interpreter = null;
+  let codeShell = 'text';
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i];
     if (token.text.toLowerCase().includes('remove-azresourcegroup')) {
       return deny('Blocked destructive PowerShell command: Remove-AzResourceGroup. Human-only (guardrail 9).');
     }
     // A quoted token with spaces or shell syntax may itself be a command (bash -c "...", $(...)).
-    if (token.quoted && /[\s;&|(){}<>`$]/.test(token.text)) {
-      const nested = evaluateCommand(token.text, depth + 1);
+    if (token.quoted && /[\s;&|(){}<>`$!%]/.test(token.text)) {
+      const nested = evaluateCommand(token.text, depth + 1, codeShell);
       if (nested.deny) {
         return nested;
       }
     }
+    const exeShell = shellOf(exes[i]);
+    if (exeShell) {
+      interpreter = exeShell;
+      // pwsh/powershell/cmd treat their remaining words as a command; eval and iex run their argument.
+      if (exeShell !== 'bash' || exes[i] === 'eval') {
+        codeShell = exeShell;
+      }
+    } else if (interpreter === 'bash' && POSIX_COMMAND_FLAG.test(token.text)) {
+      codeShell = 'bash';
+    } else if (codeShell === 'text' && WRAPPER_COMMAND_FLAG.test(token.text)) {
+      codeShell = 'bash';
+    }
   }
 
   // Each executable occurrence owns the tokens up to the next one, keeping the scan linear.
-  const exes = tokens.map((token) => (token.text.startsWith('-') ? '' : exeName(token.text)));
   for (let i = 0; i < tokens.length; i += 1) {
     if (DISPATCHERS.has(exes[i]) && dispatchesProtectedCli(tokens, exes, i)) {
       return deny(
-        `Blocked: ${exes[i]} would run a protected infrastructure CLI (terraform, tofu, az, azd) with arguments read from stdin, ` +
-        'which the hook cannot see. Run the command directly with its arguments spelled out (guardrail 9).',
+        `Blocked: ${exes[i]} could run a protected infrastructure CLI (terraform, tofu, az, azd), or a program chosen by stdin, ` +
+        'with arguments read from stdin, which the hook cannot see. Run the command directly with its arguments spelled out (guardrail 9).',
       );
     }
   }
@@ -427,12 +552,23 @@ function evaluateStatement(tokens, depth) {
 // --- Dynamically generated command words -------------------------------------
 // The executable itself may be computed: $(printf terraform), `echo az`, $X,
 // ${X:-terraform}, & (gcm azd), . ('az'). The hook cannot know the result, so a
-// dynamic word in command position followed by a destructive argument is denied.
+// dynamic word in command position followed by a destructive argument, or by
+// another computed word that could be the action, is denied. So are computed
+// strings handed to eval / Invoke-Expression / a shell's -c, and (in Bash and
+// cmd, where a lone expansion runs as a command) a computed word on its own.
 
 const COMMAND_PREFIXES = new Set([
   '&', '.', 'source', 'sudo', 'doas', 'env', 'command', 'exec', 'time', 'nohup', 'nice', 'xargs',
-  'builtin', 'call', 'start', 'start-process', 'invoke-expression', 'iex', 'invoke-command', 'icm', 'then',
+  'builtin', 'call', 'start', 'start-process', 'invoke-command', 'icm', 'stdbuf', 'timeout',
 ]);
+// Bash keywords that run the next word as a command. `if (...) {` / `while (...)` is PowerShell syntax
+// whose condition is an expression, so a keyword followed by a group is left to the literal checks.
+const SHELL_KEYWORDS = new Set(['!', 'then', 'do', 'else', 'elif', 'if', 'while', 'until', 'coproc']);
+const EVALUATORS = new Set(['eval', 'invoke-expression', 'iex']);
+// Literal words a computed argument could turn into (subcommands, -destroy, az group delete).
+const DESTRUCTIVE_WORDS = ['destroy', '-destroy', '--destroy', 'down', 'delete', 'group', 'apply', 'remove-azresourcegroup'];
+const SCRIPTBLOCK_FROM_STRING =
+  /(?:scriptblock\]\s*::\s*['"]?create['"]?|\.\s*['"]?(?:invokescript|newscriptblock)['"]?)\s*\(\s*(?!'[^'$]*'\s*\))/i;
 const MAX_SCAN_STEPS = 2000000;
 
 function closingIndex(text, start, open, close, budget) {
@@ -472,32 +608,44 @@ function scanStatements(command, budget) {
 
   const startToken = () => {
     if (!token) {
-      token = { text: '', dynamic: false, inners: [] };
+      token = { text: '', dynamic: false, prefix: '', inners: [] };
     }
     return token;
   };
+  // `prefix` is the lowercased literal text before the first computed part, as in lex.
+  const markDynamic = (current) => {
+    if (!current.dynamic) {
+      current.dynamic = true;
+      current.prefix = current.text.toLowerCase();
+    }
+  };
   const endToken = () => {
     if (token && token.text.length > 0) {
-      if (/%[A-Za-z_]\w*%/.test(token.text) || /![A-Za-z_]\w*!/.test(token.text)) {
+      const expansion = CMD_EXPANSION.exec(token.text);
+      if (expansion && (!token.dynamic || expansion.index < token.prefix.length)) {
         token.dynamic = true;
+        token.prefix = token.text.slice(0, expansion.index).toLowerCase();
       }
       tokens.push(token);
     }
     token = null;
   };
+  let piped = false;
   const endStatement = () => {
     endToken();
     if (tokens.length > 0) {
+      tokens.piped = piped;
       statements.push(tokens);
     }
     tokens = [];
+    piped = false;
   };
   const addGroup = (open, close, from, skip) => {
     const end = closingIndex(command, from, open, close, budget);
     const stop = end === -1 ? command.length : end;
     const inner = command.slice(from + skip, stop);
     const current = startToken();
-    current.dynamic = true;
+    markDynamic(current);
     current.inners.push(inner);
     current.text += ` ${inner} `;
     return stop;
@@ -534,12 +682,12 @@ function scanStatements(command, budget) {
           j = addGroup('{', '}', j + 1, 1);
         } else if (c === '`' && command.indexOf('`', j + 1) !== -1) {
           const end = command.indexOf('`', j + 1);
-          current.dynamic = true;
+          markDynamic(current);
           current.inners.push(command.slice(j + 1, end));
           current.text += ` ${command.slice(j + 1, end)} `;
           j = end;
         } else if (c === '$' && n !== undefined && /[A-Za-z_?@*#!0-9]/.test(n)) {
-          current.dynamic = true;
+          markDynamic(current);
           current.text += c;
         } else {
           current.text += c;
@@ -554,20 +702,25 @@ function scanStatements(command, budget) {
       // ANSI-C quoting: the quote handler reads the body.
     } else if (ch === '$' && next !== undefined && /[A-Za-z_?@*#!0-9]/.test(next)) {
       const current = startToken();
-      current.dynamic = true;
+      markDynamic(current);
       current.text += ch;
     } else if (ch === '`' && command.indexOf('`', i + 1) !== -1) {
       const end = command.indexOf('`', i + 1);
       const current = startToken();
-      current.dynamic = true;
+      markDynamic(current);
       current.inners.push(command.slice(i + 1, end));
       current.text += ` ${command.slice(i + 1, end)} `;
       i = end;
+    } else if (ch === '{' && next === '}') {
+      startToken().text += '{}';
+      i += 1;
     } else if (ch === '(' || ch === '{') {
       if (token && token.text === '.') {
         endToken();
       }
+      const bare = !token || token.text === '';
       i = addGroup(ch, ch === '(' ? ')' : '}', i, 1);
+      token.bareGroup = bare;
     } else if (ch === ')' || ch === '}') {
       endToken();
     } else if (ch === '&' && next === '&') {
@@ -575,12 +728,22 @@ function scanStatements(command, budget) {
       i += 1;
     } else if (ch === '&') {
       endStatement();
-      tokens.push({ text: '&', dynamic: false, inners: [] });
-    } else if (ch === ';' || ch === '|' || ch === '\n' || ch === '\r') {
+      tokens.push({ text: '&', dynamic: false, prefix: '', inners: [] });
+    } else if (ch === '|' && next === '|') {
+      endStatement();
+      i += 1;
+    } else if (ch === '|') {
+      endStatement();
+      piped = true;
+    } else if (ch === ';' || ch === '\n' || ch === '\r') {
       endStatement();
     } else if (/\s|[<>]/.test(ch)) {
       endToken();
     } else {
+      if (ch === '@' && !token && next !== undefined && /[A-Za-z_(]/.test(next)) {
+        // PowerShell splatting: @args and @(...) expand to several arguments.
+        markDynamic(startToken());
+      }
       startToken().text += ch;
     }
   }
@@ -604,37 +767,157 @@ function mentionsDestructiveArguments(tokens) {
   );
 }
 
-function evaluateDynamicCommands(command, depth, budget) {
-  const reason =
-    'Blocked: the command name is generated dynamically ($(...), backticks, $VAR, ${...}, & (...)) and the arguments are destructive. ' +
-    'Spell the executable out so it can be checked. Destroying infrastructure is human-only (guardrail 9).';
+function couldBecomeDestructiveWord(token) {
+  const prefix = token.prefix.trim();
+  return DESTRUCTIVE_WORDS.some((word) => word.startsWith(prefix));
+}
 
+// The computed part starts the word: `$CMD`, "$CMD", $(...), `...`, %CMD%, !CMD!, @args.
+function isComputedWord(token) {
+  return token !== undefined && token.dynamic === true && token.prefix.trim() === '';
+}
+
+// Does this interpreter run a computed string as code? `bash -c "$CMD"`, `pwsh -Command $c`,
+// `cmd /c %CMD%`, `bash <<< "$CMD"` / `bash "$SCRIPT"`, or a shell reading commands from a pipe.
+// Strings that start with literal text (`bash -c "terraform $A"`) are parsed again as nested commands.
+function interpreterRunsComputedCode(exe, args, piped) {
+  for (let k = 0; k < args.length; k += 1) {
+    const text = args[k].text.toLowerCase();
+    if (exe === 'cmd') {
+      if (/^\/[ckr]$/.test(text)) {
+        return args[k + 1] ? isComputedWord(args[k + 1]) : piped;
+      }
+      if (text.startsWith('/')) {
+        continue;
+      }
+      return false;
+    }
+    if (POSIX_SHELLS.has(exe)) {
+      if (/^[-+]o$/i.test(text)) {
+        k += 1;
+        continue;
+      }
+      if (POSIX_COMMAND_FLAG.test(text)) {
+        return args[k + 1] ? isComputedWord(args[k + 1]) || args[k + 1].text === '-' : true;
+      }
+      if (text === '-s' || text === '-') {
+        return piped;
+      }
+      if (text.startsWith('-') || text.startsWith('+')) {
+        continue;
+      }
+      return isComputedWord(args[k]);
+    }
+    // pwsh / powershell
+    if (/^-(?:c(?:o(?:m(?:m(?:a(?:n(?:d(?:withargs)?)?)?)?)?)?)?|cwa|f(?:i(?:l(?:e)?)?)?)$/.test(text)) {
+      const code = args[k + 1];
+      return code ? isComputedWord(code) || code.text === '-' : piped;
+    }
+    if (text.startsWith('-')) {
+      if (PWSH_VALUE_FLAGS.has(text.replace(/^-+/, '').split(':')[0]) && !text.includes(':')) {
+        k += 1;
+      }
+      continue;
+    }
+    return isComputedWord(args[k]);
+  }
+  return piped;
+}
+
+// shell: 'bash', 'powershell', 'cmd', 'text' (a quoted string that is only data for an ordinary
+// program) or null (unknown, treated like Bash except that a lone expansion is allowed).
+function evaluateDynamicStatement(statement, shell) {
+  const computedReason =
+    'Blocked: both the command name and an argument are generated at run time ($VAR, $(...), backticks, %VAR%, !VAR!, @args), ' +
+    'so the hook cannot tell whether they form a destructive command. Spell the executable and its subcommand out (guardrail 9).';
+  let prefixed = false;
+  let valueSlot = false;
+  for (let i = 0; i < statement.length; i += 1) {
+    const token = statement[i];
+    const next = statement[i + 1];
+    const word = exeName(token.text.trim());
+    const maybeValue = valueSlot;
+    valueSlot = false;
+    if (isAssignmentWord(token.text)) {
+      continue;
+    }
+    if (next && /^[+\-*/%]?=$/.test(next.text) && /^\$[\w:{}.]+$/.test(token.text)) {
+      i += 1;
+      continue;
+    }
+    if (!token.dynamic && EVALUATORS.has(word)) {
+      const rest = statement.slice(i + 1);
+      if (rest.some((t) => t.dynamic)) {
+        return deny(
+          `Blocked: ${word} would run a string built at run time, which the hook cannot check. ` +
+          'Run the command directly with its words spelled out (guardrail 9).',
+        );
+      }
+      if (word !== 'eval' && !rest.some((t) => !t.text.startsWith('-'))) {
+        return deny(`Blocked: ${word} would run code read from the pipeline, which the hook cannot check (guardrail 9).`);
+      }
+      return ALLOW;
+    }
+    if (!token.dynamic && (COMMAND_PREFIXES.has(word) || word === 'then')) {
+      prefixed = true;
+      continue;
+    }
+    if (!token.dynamic && SHELL_KEYWORDS.has(word)) {
+      if (next && next.bareGroup) {
+        return ALLOW;
+      }
+      prefixed = true;
+      continue;
+    }
+    if (token.dynamic) {
+      const rest = statement.slice(i + 1);
+      if (mentionsDestructiveArguments(rest)) {
+        return deny(
+          'Blocked: the command name is generated dynamically ($(...), backticks, $VAR, ${...}, & (...)) and the arguments are destructive. ' +
+          'Spell the executable out so it can be checked. Destroying infrastructure is human-only (guardrail 9).',
+        );
+      }
+      // PowerShell runs a computed name only after & or . (`$a -eq $b` is an expression, `$tf $a` a parse error);
+      // Bash and cmd run it directly. A quoted string for an ordinary program is only checked when it calls something.
+      const invokes =
+        prefixed ||
+        shell === null || shell === 'bash' || shell === 'cmd' ||
+        (shell === 'powershell' && next !== undefined && next.dynamic);
+      if (invokes && rest.some((t) => t.dynamic && couldBecomeDestructiveWord(t))) {
+        return deny(computedReason);
+      }
+      if (rest.length === 0 && (shell === 'bash' || shell === 'cmd')) {
+        return deny(
+          'Blocked: a lone expansion ($CMD, $(...), %CMD%, !CMD!) runs as a whole command in this shell, ' +
+          'and the hook cannot see what it contains. Spell the command out (guardrail 9).',
+        );
+      }
+      return ALLOW;
+    }
+    if (prefixed && token.text.startsWith('-')) {
+      // An option of the prefix (sudo -u user, env -u NAME, nice -n 10): the next word may be its value.
+      valueSlot = !token.text.includes('=');
+      continue;
+    }
+    if (prefixed && maybeValue) {
+      continue;
+    }
+    if (SHELL_INTERPRETERS.has(word) && interpreterRunsComputedCode(word, statement.slice(i + 1), statement.piped === true)) {
+      return deny(
+        `Blocked: ${word} would run code that is generated at run time or read from a pipe, which the hook cannot check. ` +
+        'Run the command directly with its words spelled out (guardrail 9).',
+      );
+    }
+    return ALLOW;
+  }
+  return ALLOW;
+}
+
+function evaluateDynamicCommands(command, depth, budget, shell) {
   for (const statement of scanStatements(command, budget)) {
-    let prefixed = false;
-    for (let i = 0; i < statement.length; i += 1) {
-      const token = statement[i];
-      const next = statement[i + 1];
-      const word = exeName(token.text.trim());
-      if (isAssignmentWord(token.text)) {
-        continue;
-      }
-      if (next && /^[+\-*/%]?=$/.test(next.text) && /^\$[\w:{}.]+$/.test(token.text)) {
-        i += 1;
-        continue;
-      }
-      if (COMMAND_PREFIXES.has(word)) {
-        prefixed = true;
-        continue;
-      }
-      if (token.dynamic) {
-        if (mentionsDestructiveArguments(statement.slice(i + 1))) {
-          return deny(reason);
-        }
-        break;
-      }
-      if (!prefixed) {
-        break;
-      }
+    const verdict = evaluateDynamicStatement(statement, shell);
+    if (verdict.deny) {
+      return verdict;
     }
 
     for (const token of statement) {
@@ -644,9 +927,9 @@ function evaluateDynamicCommands(command, depth, budget) {
             return deny('Blocked: command nesting too deep to analyse and it mentions a destructive verb.');
           }
         } else {
-          const verdict = evaluateDynamicCommands(inner, depth + 1, budget);
-          if (verdict.deny) {
-            return verdict;
+          const innerVerdict = evaluateDynamicCommands(inner, depth + 1, budget, shell);
+          if (innerVerdict.deny) {
+            return innerVerdict;
           }
         }
       }
@@ -696,10 +979,16 @@ function lexModes(command) {
   return modes;
 }
 
-function evaluateCommandUncached(command, depth) {
+function evaluateCommandUncached(command, depth, shell) {
   const stripped = command.replace(/[`^"'\\]/g, '');
   if (/tf_cli_args/i.test(stripped)) {
     return deny('Blocked use of TF_CLI_ARGS*: it can inject -destroy into Terraform/OpenTofu. Not needed in this lab.');
+  }
+  if (SCRIPTBLOCK_FROM_STRING.test(command.replace(/[`^]/g, ''))) {
+    return deny(
+      'Blocked: [scriptblock]::Create / InvokeScript / NewScriptBlock turns a string into code (like Invoke-Expression), ' +
+      'which the hook cannot check. Run the command directly with its words spelled out (guardrail 9).',
+    );
   }
 
   if (depth > MAX_DEPTH) {
@@ -709,7 +998,7 @@ function evaluateCommandUncached(command, depth) {
   }
 
   try {
-    const dynamic = evaluateDynamicCommands(command, depth, { steps: 0 });
+    const dynamic = evaluateDynamicCommands(command, depth, { steps: 0 }, shell);
     if (dynamic.deny) {
       return dynamic;
     }
@@ -739,16 +1028,17 @@ function evaluateCommandUncached(command, depth) {
   return ALLOW;
 }
 
-function evaluateCommand(command, depth = 0) {
+// shell: 'bash', 'powershell' or 'cmd' when the interpreter is known, null when it is not (assume the strictest).
+function evaluateCommand(command, depth = 0, shell = null) {
   if (typeof command !== 'string') {
     return deny('Unable to parse shell command from hook payload.');
   }
   if (depth === 0) {
     memo = new Map();
   }
-  const key = `${depth}:${command}`;
+  const key = `${depth}:${shell}:${command}`;
   if (!memo.has(key)) {
-    memo.set(key, evaluateCommandUncached(command, depth));
+    memo.set(key, evaluateCommandUncached(command, depth, shell));
   }
   return memo.get(key);
 }
@@ -786,16 +1076,28 @@ function extractCommands(payload) {
   return commands.length > 0 ? commands : null;
 }
 
+function shellOfTool(payload) {
+  const name = String(payload.toolName ?? payload.tool_name ?? '').toLowerCase();
+  if (name.includes('bash')) {
+    return 'bash';
+  }
+  if (name.includes('powershell') || name.includes('pwsh')) {
+    return 'powershell';
+  }
+  return null;
+}
+
 function evaluatePayload(payload) {
   const commands = extractCommands(payload);
   if (!commands) {
     return deny('Unable to parse shell command from hook payload.');
   }
+  const shell = shellOfTool(payload);
   for (const command of commands) {
     if (command.length > MAX_COMMAND_LENGTH) {
       return deny('Blocked: command too large to analyse safely. Put the script in a file and review it first.');
     }
-    const verdict = evaluateCommand(command);
+    const verdict = evaluateCommand(command, 0, shell);
     if (verdict.deny) {
       return verdict;
     }

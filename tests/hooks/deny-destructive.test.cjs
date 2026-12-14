@@ -352,6 +352,110 @@ const DENIED = {
     'for a in destroy; do terraform $a; done',
     'read -r a; terraform "$a"',
   ],
+  'round 3 F1: computed executable with a computed subcommand, and dynamic eval/iex': [
+    '& $tf $action',
+    '$tf $action',
+    '"$TF" "$ACT"',
+    '& "$TF" "$ACT"',
+    'FOO=1 $TF $ACT',
+    '. $tf $action',
+    '& $tf @rest',
+    '$tf "$sub" -auto-approve',
+    '${TF} ${ACT}',
+    '$(which terraform) $ACT',
+    '`echo terraform` $ACT',
+    '& $tf plan $flag',
+    'sudo -u user $tf $a',
+    'env -u NAME $tf $a',
+    'nohup $tf $a',
+    'for a in x; do $tf $a; done',
+    'if true; then $tf $a; fi',
+    '! $tf $a',
+    'if ($ok) { & $tf $a }',
+    'eval "$CMD"',
+    'eval $CMD',
+    'eval "terraform $ACT"',
+    'eval "$(cat cmd.txt)"',
+    'FOO=1 eval "$CMD"',
+    'Invoke-Expression $CMD',
+    'Invoke-Expression "terraform $a"',
+    'iex $c',
+    'iex "$c"',
+    '$c | iex',
+    '$c | Invoke-Expression',
+    'Get-Content cmd.txt | iex',
+    '& ([scriptblock]::Create($c))',
+    '[ScriptBlock]::Create("terraform $a").Invoke()',
+    '$ExecutionContext.InvokeCommand.InvokeScript($c)',
+    '$ExecutionContext.InvokeCommand.NewScriptBlock($c)',
+    'pwsh -c \'& $tf $a\'',
+    'pwsh -Command "& $tf $a"',
+    'powershell -NoProfile -Command "$tf $a"',
+    'pwsh -c "iex $c"',
+    'bash -c \'$tf $a\'',
+    'bash -lc \'eval "$CMD"\'',
+    'sh -c \'FOO=1 $tf $a\'',
+    'bash -c "$CMD"',
+    'sh -c $CMD',
+    'bash -c "$(cat cmd.txt)"',
+    'pwsh -Command $c',
+    'pwsh -c "$c"',
+    'cmd /c %CMD%',
+    'cmd /v:on /c !CMD!',
+    'echo "$CMD" | bash',
+    'echo "$CMD" | sh -s',
+    'bash <<< "$CMD"',
+    'bash "$SCRIPT"',
+    'su -c "$CMD" root',
+    'echo terraform | xargs -I{} bash -c \'{} $0\' $ACT',
+  ],
+  'round 3 F2: cmd substring and substitution modifiers': [
+    'cmd /v:on /c "set tool=terraformx& !tool:~0,9! destroy"',
+    'cmd /v:on /c "set tool=terraformx&!tool:~0,9! destroy"',
+    'cmd /c "set tool=terraformx& %tool:~0,9% destroy"',
+    'cmd /v:on /c "set t=xerraform& !t:x=t! destroy"',
+    'cmd /c "set t=xerraform& %t:x=t% destroy"',
+    'cmd /v:on /c "set t=azx& !t:~0,2! group delete -n rg"',
+    'cmd /v:on /c "set t=azdx& !t:~0,3! down"',
+    'cmd /v:on /c "set a=xdestroy& terraform !a:~1!"',
+    'cmd /v:on /c "set a=Xestroy& terraform !a:X=d!"',
+    'cmd /c "set a=xdestroy& terraform %a:~1%"',
+    'cmd /v:on /c "set a=xdelete& az group !a:~1! -n rg"',
+    'cmd /v:on /c "set a=down& azd !a:~0!"',
+    'cmd /v:on /c "set t=terraformx& set a=destroyx& !t:~0,9! !a:~0,7!"',
+    'cmd /v:on /c "!CMD!"',
+    'cmd /c "%CMD%"',
+    'cmd /v:on /c "set t=terraformx& call !t:~0,9! destroy"',
+  ],
+  'round 3 F3: dispatcher option values and wrapper options hiding the protected CLI': [
+    'parallel --wd C:\\work terraform ::: destroy',
+    'parallel --workdir C:\\work terraform ::: destroy',
+    'parallel --wd=C:\\work terraform ::: destroy',
+    'parallel --tmpdir C:\\tmp -j 2 terraform ::: destroy',
+    'parallel --joblog jobs.log terraform ::: destroy',
+    'echo destroy | xargs env -u NAME terraform',
+    'echo destroy | xargs sudo -u user terraform',
+    'echo destroy | xargs -J % terraform %',
+    'echo destroy | xargs timeout 10 terraform',
+    'echo destroy | xargs sudo -p echo terraform',
+    'echo destroy | xargs nice -n 10 terraform',
+    'echo destroy | xargs -E END terraform',
+    'echo destroy | xargs --unknown-option value terraform',
+    'echo destroy | xargs -0 -r -t terraform',
+    'echo destroy | xargs env -C C:\\work terraform',
+    'parallel --wd C:\\work az ::: "group delete -n rg"',
+    'parallel --workdir C:\\work azd ::: down',
+    'echo down | xargs env -u NAME azd',
+    'echo delete | xargs sudo -u user az group',
+    'echo down | xargs -J % azd %',
+    'echo group delete | xargs timeout 10 az',
+    'echo destroy | xargs -I % sh -c "terraform %"',
+    'echo terraform | xargs -I{} {} destroy',
+    'echo terraform | xargs -I CMD CMD destroy',
+    'echo terraform | xargs -J % % destroy',
+    'echo terraform | parallel {} destroy',
+    'echo terraform | xargs -I{} sh -c "{} destroy"',
+  ],
 };
 
 const ALLOWED = [
@@ -491,6 +595,39 @@ const ALLOWED = [
   'git status',
   'Get-ChildItem',
   'node --test tests/hooks/deny-destructive.test.cjs',
+  // Lab commands that must keep working (round 3 regression guard).
+  'terraform fmt',
+  'terraform validate',
+  'az account set --subscription 00000000-0000-0000-0000-000000000000',
+  'azd auth login',
+  'npm test',
+  'npm ci',
+  'mvn -q package',
+  'node -v',
+  'git push origin HEAD',
+  // Computed values that are only data, or a computed executable with literal arguments.
+  'echo "$a $b"',
+  'git commit -m "$x $y"',
+  'Write-Host "$a $b"',
+  '$LASTEXITCODE -eq 0',
+  '$env:PATH',
+  '$tf version',
+  '& $tf validate',
+  'echo $(date) $HOME',
+  'bash ./run.sh "$X"',
+  'bash -c "echo hi" ',
+  'pwsh -NoProfile -File .\\build.ps1',
+  'pwsh -c "Write-Host $x"',
+  'cmd /c "echo %DATE%"',
+  'cmd /v:on /c "set X=abc& echo !X:~0,1!"',
+  'cmd /c "echo %X:~0,1%"',
+  'curl -s "https://example.com/a%20b"',
+  'xargs -0 grep terraform',
+  'git ls-files | xargs -r rm',
+  'ls | xargs -I{} echo {}',
+  'git ls-files | xargs -0 -n 1 grep -l terraform',
+  'printf "%s\\n" a b | xargs -n 1 echo',
+  'parallel --wd C:\\work echo ::: a b',
 ];
 
 for (const [label, commands] of Object.entries(DENIED)) {
@@ -505,6 +642,23 @@ test('allows safe commands and lookalikes', () => {
   for (const command of ALLOWED) {
     const verdict = evaluateCommand(command);
     assert.equal(verdict.deny, false, `expected allow: ${JSON.stringify(command)} (${verdict.reason})`);
+  }
+});
+
+test('payload: the tool shell decides how a computed word runs', () => {
+  // Bash and cmd run a lone expansion as a whole command; PowerShell only evaluates it as a value.
+  for (const command of ['$CMD', '"$CMD"', '$(cat cmd.txt)', 'FOO=1 $CMD', 'true && $CMD', 'bash -c \'$CMD\'']) {
+    assert.equal(evaluatePayload(shellPayload(command, 'bash')).deny, true, `expected deny in bash: ${command}`);
+  }
+  for (const command of ['$tf $action', '& $tf $action', '$c | iex', 'pwsh -c "iex $c"', 'pwsh -c \'& $tf $a\'']) {
+    assert.equal(evaluatePayload(shellPayload(command, 'powershell')).deny, true, `expected deny in powershell: ${command}`);
+  }
+  for (const command of ['$CMD', '$a -eq $b', '$LASTEXITCODE', '$x = $y', '$env:PATH -split ";"', 'Write-Host $a $b',
+    'if ($LASTEXITCODE -ne 0) { exit 1 }', 'while ($i -lt 3) { $i++ }', 'if ($a -eq $b) { node x.js } else { node y.js }']) {
+    assert.equal(evaluatePayload(shellPayload(command, 'powershell')).deny, false, `expected allow in powershell: ${command}`);
+  }
+  for (const command of ['echo $CMD', 'X=$(date)', 'echo "$a $b"', 'git log $REF', '$EDITOR file.txt']) {
+    assert.equal(evaluatePayload(shellPayload(command, 'bash')).deny, false, `expected allow in bash: ${command}`);
   }
 });
 
@@ -559,6 +713,13 @@ test('oversized commands are denied and hostile input stays fast', () => {
     `terraform ${'$a '.repeat(25000)}`,
     `cmd /v:on /c "${'set a=b& !a! '.repeat(6000)}"`,
     `${'echo x | '.repeat(8000)}xargs terraform`,
+    '$a $b '.repeat(15000),
+    'eval $a; '.repeat(10000),
+    '!a:~0,1! '.repeat(9000),
+    '%a:x=y% '.repeat(10000),
+    `xargs ${'env -u N '.repeat(8000)}terraform`,
+    `parallel ${'--wd x '.repeat(10000)}terraform`,
+    `${'xargs -I{} sh -c '.repeat(5000)}"{}"`,
   ];
   const timings = [];
   for (const command of hostile) {

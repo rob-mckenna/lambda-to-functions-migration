@@ -90,14 +90,53 @@ How it matches: the command is read several ways and denied if any reading denie
   `-out=$PLAN` followed by a static subcommand are fine, as are `az group create -n $RG -l $LOC`,
   `az account set --subscription $SUB` and `terraform workspace select $WS`. A path ending in `tfplan`
   (`$DIR/x.tfplan`) is treated as a saved plan.
-- **cmd delayed expansion.** `!VAR!` is treated as a computed word everywhere, so
-  `cmd /v:on /c "set tool=terraform& !tool! destroy"` is denied.
+- **cmd delayed expansion and modifiers.** `!VAR!`, `%VAR%` and their substring and substitution
+  forms (`!VAR:~0,9!`, `!VAR:old=new!`, `%VAR:~0,9%`, `%VAR:old=new%`), and conservatively any word that
+  starts with `!`/`%` or contains a balanced `!...!`/`%...%`, are treated as computed words everywhere,
+  so `cmd /v:on /c "set tool=terraformx& !tool:~0,9! destroy"` and `terraform !a:~0,7!` are denied.
+- **Computed executable with a computed argument.** When the command word is computed and a later
+  argument is computed too, and that argument could become a destructive word (`destroy`, `-destroy`,
+  `down`, `delete`, `group`, `apply`, `Remove-AzResourceGroup`; a literal prefix such as `-var=` or
+  `name=` rules it out), the call is denied: `& $tf $action`, `$tf $action`, `"$TF" "$ACT"`,
+  `FOO=1 $TF $ACT`, `sudo -u user $tf $a`, `for a in x; do $tf $a; done`, and the same inside
+  `bash -c '...'`, `pwsh -c '...'`, `cmd /c "..."` and `$(...)`/`{ }` bodies. In a PowerShell tool call
+  a bare `$a $b` only counts after `&`/`.` or when the next word is also computed, because
+  `$a -eq $b` is an expression there; in Bash, cmd, or when the shell is unknown, it always counts.
+  `& $tf plan -out tfplan`, `$tf version` and `& $python main.py` are still allowed.
+- **Code built from a string.** `eval`, `Invoke-Expression` and `iex` with any computed argument
+  (`eval "$CMD"`, `FOO=1 eval "$CMD"`, `Invoke-Expression $CMD`, `iex $c`), `iex`/`Invoke-Expression`
+  reading the pipeline (`$c | iex`, `Get-Content x | iex`), and `[scriptblock]::Create(...)`,
+  `.InvokeScript(...)` or `.NewScriptBlock(...)` with anything but a single-quoted literal are denied.
+- **Interpreters running computed code.** `bash`/`sh`/`zsh`/... `-c` (or `-lc`, `-ec`, ...),
+  `pwsh`/`powershell` `-Command`/`-File`/`-CommandWithArgs` and `cmd /c`/`/k`/`/r` whose code argument
+  starts with a computed word (`bash -c "$CMD"`, `sh -c $CMD`, `pwsh -Command $c`, `cmd /c %CMD%`),
+  a computed script (`bash "$SCRIPT"`, `pwsh -File $f`, `bash <<< "$CMD"`), and a shell reading
+  commands from a pipe (`echo "$CMD" | bash`, `curl ... | sh`, `... | sh -s`) are denied.
+- **Lone expansion in Bash or cmd.** In a `bash`/`write_bash` tool call, inside `bash -c '...'`, or in
+  `cmd /c "..."`, a statement that is only a computed word (`$CMD`, `"$CMD"`, `$(cat cmd.txt)`,
+  `FOO=1 $CMD`, `!CMD!`) is denied because the shell runs it as a whole command. In a PowerShell
+  tool call `$CMD` only prints the value and is allowed. The tool name (`bash`/`write_bash` vs
+  `powershell`/`write_powershell`) selects the shell; any other name is treated like Bash, except
+  that a lone expansion is allowed.
 - **Arguments from stdin.** `xargs`, `parallel`, `rush` and `gargs` are denied whenever the program they
-  run is `terraform`, `tofu`, `az` or `azd` (`printf destroy | xargs terraform`,
-  `xargs -I{} sh -c "terraform {}"`), whatever its static arguments. The dispatcher's own flags and
-  wrappers (`env`, `sudo`, ...) are skipped; `xargs grep terraform` is allowed. PowerShell
-  `ForEach-Object { terraform $_ }` and `% { az group $_ }` are covered by the computed-argument rule
-  (`$_`, `$PSItem`); a static body such as `% { terraform plan -out tfplan }` is allowed.
+  run is, or could be, `terraform`, `tofu`, `az` or `azd` (`printf destroy | xargs terraform`,
+  `xargs -I{} sh -c "terraform {}"`), whatever its static arguments. The scan does not stop at the
+  first word it does not recognise: it walks the dispatcher's options (known value options such as
+  `-I`, `-J`, `-n`, `--wd`, `--workdir`, `--tmpdir`, `--joblog` consume their value; an **unknown**
+  option is assumed to take one), then any wrappers (`env`, `sudo`, `nice`, `nohup`, `time`, `stdbuf`,
+  `command`, `exec`, `builtin`; every wrapper option is assumed to take a value, so `env -u NAME` and
+  `sudo -u user` cannot hide the program). A word in a value slot is never taken as the program. Once
+  the program is found, only a leaf program that cannot run another one (`echo`, `printf`, `grep`,
+  `cat`, `cp`, `rm`, ...) may mention a protected CLI as data (`xargs grep terraform`,
+  `xargs -n 1 echo az`); any other program (`timeout`, a shell, an unknown tool) is denied if a
+  protected CLI is named anywhere after it in the statement. A program, or the first word of a
+  dispatched shell's `-c` code, that is the replacement string or contains `{`/`%`
+  (`xargs -I{} {} destroy`, `xargs -J % % destroy`, `xargs -I{} sh -c "{} destroy"`) is denied
+  because stdin chooses it. So `parallel --wd C:\work terraform ::: destroy`,
+  `xargs env -u NAME terraform`, `xargs sudo -u user terraform`, `xargs -J % terraform %` and their
+  `az`/`azd` forms are denied. PowerShell `ForEach-Object { terraform $_ }` and `% { az group $_ }`
+  are covered by the computed-argument rule (`$_`, `$PSItem`); a static body such as
+  `% { terraform plan -out tfplan }` is allowed.
 
 Fail-closed: invalid payload JSON, unusable `toolArgs`, a non-string command, a command over
 100,000 characters, or a command that cannot be parsed (unterminated quote, or too complex or deeply
@@ -119,10 +158,14 @@ for `preToolUse`" and "Exit codes for command hooks"):
 
 ## What it allows
 
-`terraform version|init|validate|plan [-out tfplan]|plan -destroy=false|plan -help`,
-`terraform apply tfplan`, `az group list|show`, `azd up|deploy|env list`, `echo hello`,
-`git commit -F msg.txt`, and lookalikes such as `git destroy-branch`,
+`terraform version|init|validate|fmt|plan [-out tfplan]|plan -destroy=false|plan -help`,
+`terraform apply tfplan`, `az account show`, `az account set --subscription <id>`,
+`az group list|show`, `azd auth login`, `azd up|deploy|env list`, `git`, `node`, `npm` and `mvn`
+commands, `echo hello`, `git commit -F msg.txt`, and lookalikes such as `git destroy-branch`,
 `git commit -m "fix destroy handling"`, `echo destroy`, `docker compose down` or `echo $(date) down`.
+Computed values used as data stay allowed: `echo "$a $b"`, `git commit -m "$x $y"`, `$a -eq $b` and
+`if ($LASTEXITCODE -ne 0) { exit 1 }` in PowerShell, `& $tf validate`, `xargs -0 grep terraform`,
+`xargs -r rm`, `parallel --wd C:\work echo ::: a b`.
 
 ## Known limits
 
@@ -144,13 +187,33 @@ for `preToolUse`" and "Exit codes for command hooks"):
     harmless ones, and text that merely mentions it (`echo "do not use xargs terraform"`);
   - a word starting with `@name`/`@(` (PowerShell splat), cmd `%i`/`%%i` and `!VAR!` in those argument
     positions.
+
+  New with the round-3 rules:
+  - a computed executable followed by any computed argument that could become a destructive word,
+    even when it is harmless: `& $python $script`, `& "$env:JAVA_HOME\bin\java.exe" -jar $jar`,
+    `sudo -u $USER git log $a`, and in Bash or an unknown shell `$a -eq $b`. Spell the executable out
+    (`& python $script`) or give the argument a literal prefix;
+  - any `eval`/`Invoke-Expression`/`iex` of a computed string, including `eval "$(ssh-agent -s)"` and
+    `irm ... | iex`, and `[scriptblock]::Create($x)`;
+  - an interpreter given computed code or a computed script, or reading a pipe:
+    `bash $SCRIPT`, `pwsh -File $f`, `cat x.sh | bash`, `curl ... | sh`;
+  - a lone `$X` / `$(...)` / `"$X"` statement in a Bash tool call or `bash -c '...'`;
+  - `xargs`/`parallel` running any non-leaf program when a protected CLI name appears later in the
+    statement (`xargs sed s/terraform/tofu/`, `xargs git commit -m "az docs"`), an unknown dispatcher
+    option assumed to take a value (`xargs --foo grep terraform`), and a dispatched program containing
+    `{` or `%`;
+  - URL-encoded or other text where a word starts with `%`/`!` or contains `%...%`/`!...!`, in a
+    command or protected-argument position (`terraform plan -var x=%41%` is fine, a bare `%41%` there is not).
+  The earlier accepted false positives `terraform plan $FLAGS`, `az $ARGS` and `azd $CMD` stay denied.
 - **Hidden commands:** the hook sees only the text passed to the shell tool. It cannot see
   commands inside scripts the agent runs (`./x.sh`, `terraform` called from `make`), a command
-  typed across two `write_bash`/`write_powershell` calls (`terraform ` then `destroy`), arguments
-  read from stdin by something other than the dispatchers listed above (`eval "$CMD"`, a wrapper
-  script), encoded commands, or an executable and its destructive argument that are both assembled
-  from variables or string concatenation (`& $t $a`, `iex ('terraform ' + 'destroy')`,
-  `$'\x74erraform' destroy`).
+  typed across two `write_bash`/`write_powershell` calls (`terraform ` then `destroy`), commands an
+  opaque script or program reads from stdin or a file (`./runner.sh < cmds.txt`, `bash < cmds.txt`,
+  `python runner.py`), strings run by programs that start a shell themselves without a `-c`-style
+  option (`watch "$CMD"`, `ssh host "$CMD"`; these are only checked as literal text), encoded commands,
+  or a protected executable spelled through escapes the hook does not decode (`$'\x74erraform' destroy`).
+  A computed executable with only **literal** arguments (`$tf version`, `& $tool list`) is allowed
+  unless an argument is a destructive word.
 - **Other tools:** it does not inspect MCP tool calls or file edit tools.
 - **Trust and switches:** repository hooks run only in a trusted folder; `disableAllHooks`
   turns them off; policy-level hooks are the way to make this non-optional.
