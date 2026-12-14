@@ -1,6 +1,6 @@
 # Infrastructure
 
-*Placeholder — the landing zone arrives with its Terraform.*
+*The landing zone is a Terraform skeleton for now; its resources arrive in M2.*
 
 | Path | Contents |
 |---|---|
