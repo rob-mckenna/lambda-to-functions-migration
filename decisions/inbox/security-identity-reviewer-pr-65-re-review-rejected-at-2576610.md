@@ -1,0 +1,5 @@
+### 2026-12-14T18-13-48: PR #65 re-review rejected at 2576610
+**By:** security-identity-reviewer
+**What:** PR #65 re-review rejected at 2576610
+**References:** PR #65, Issue #8, Issue #14, Q15 option A, SQUAD_BOOTSTRAP.md guardrail 1
+**Why:** REQUEST CHANGES on PR #65 re-review at 2576610. H1 and M4 are resolved; H2/H3/M6 remain partially unresolved. Blocking findings: unbounded email/sharepoint regexes cause practical CI denial of service on a 100 KB adversarial line; builtInIds accepts an eleventh configured GUID despite Q15's exact-ten decision; binary detection misses ASCII PDFs, invalid UTF-8 without NUL, and missing tracked files; Unicode-domain emails and common two-label internal hosts bypass generic rules. The next revision must be owned by a newly spawned Security Tooling Engineer; Tester and Platform Engineer are locked out for this revision cycle. Comment: https://github.com/rob-mckenna/lambda-to-functions-migration/pull/65#issuecomment-7709163137
