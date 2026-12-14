@@ -1,5 +1,5 @@
 # tflint-ignore-file: terraform_unused_declarations
-# The skeleton has no resources yet, so most inputs are unused. The M2 work items consume them; remove this line then.
+# The skeleton has no resources yet, so most inputs are unused. The M2 work items consume them; remove this line in #47 (M2-10), which requires every suppression to be justified.
 
 variable "subscription_id" {
   description = "ID of the sandbox subscription. Guardrail 9: `az account show` must return this subscription before any command that changes Azure."

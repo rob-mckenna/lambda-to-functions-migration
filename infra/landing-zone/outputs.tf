@@ -1,4 +1,4 @@
-# Output stubs. The names are the contract that the docs, labcheck and the reference app layer consume (SQUAD_BOOTSTRAP.md §6).
+# Output stubs. Provisional names from SQUAD_BOOTSTRAP.md §6, consumed by the docs, labcheck and the reference app layer; #46 makes them stable.
 # They return null (or an empty map) until the M2 resources exist; each M2 work item replaces its stub with a real value.
 
 output "vnet_id" {
@@ -57,6 +57,6 @@ output "jumpbox_access_instructions" {
 }
 
 output "participants" {
-  description = "Per participant, keyed by alias: the resource group name and, for each of the three function-app identities (func-bx-java, func-bx-node, func-bx-notify), its resource ID, client ID and principal ID."
+  description = "Per participant, keyed by alias: the resource group name and the three function-app identities keyed by role (java, node, notify), each with its resource ID, client ID and principal ID."
   value       = {}
 }

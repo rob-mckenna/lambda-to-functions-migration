@@ -15,12 +15,12 @@ items, and nothing here touches Azure.
 | `backend.hcl.example` | Example backend values; copy to the untracked `backend.hcl` |
 | `variables.tf` | Inputs: subscription, tenant, region, naming prefix, address space, participants, policy mode, feeds, tags |
 | `terraform.tfvars.example` | Example input values; copy to the untracked `terraform.tfvars` |
-| `outputs.tf` | Output stubs with the stable names from §6; values are `null` or `{}` until M2 |
+| `outputs.tf` | Output stubs with the provisional names from §6 (#46 makes them stable); values are `null` or `{}` until M2 |
 | `.terraform.lock.hcl` | Provider lock file, committed (guardrail 11) |
 
-M2 adds its resources in separate files by concern next to these. Nothing in this directory holds a secret, a real
-subscription or tenant ID, or a real backend value (guardrails 1 and 15): the examples use the all-zeros GUID and
-`example.com`.
+M2 adds resources in files by concern, plus a local per-participant module (#44); #63 decides where stage 2 lives.
+Nothing in this directory holds a secret, a real subscription or tenant ID, or a real backend value (guardrails 1
+and 15): the examples use the all-zeros GUID and `example.com`.
 
 ## Versions
 
@@ -28,7 +28,7 @@ Verified 2026-12-14 on the Terraform registry and the provider documentation.
 
 | Component | Constraint | Locked | Source |
 |---|---|---|---|
-| Terraform | `>= 1.13.0, < 2.0.0` | n/a | Validated with 1.13.5; latest release 1.17.3 ([releases](https://releases.hashicorp.com/terraform/)) |
+| Terraform | `>= 1.13.0, < 2.0.0` | n/a | Range, not a pin. Validated with 1.13.5; the pinned toolchain version is in [`docs/versions.md`](../../docs/versions.md) |
 | `hashicorp/azurerm` | `~> 5.16` | 5.16.0 | [Registry](https://registry.terraform.io/providers/hashicorp/azurerm/latest), [5.0 upgrade guide](https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs/guides/5.0-upgrade-guide) |
 | `azure/azapi` | `~> 2.14` | 2.14.0 | [Registry](https://registry.terraform.io/providers/Azure/azapi/latest) |
 
@@ -37,6 +37,9 @@ Verified 2026-12-14 on the Terraform registry and the provider documentation.
   ([provider reference](https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs)). `providers.tf` sets
   `none` explicitly, so the facilitator registers the resource providers the landing zone needs before the first plan.
   M2 confirms the list.
+- `providers.tf` sets `storage_use_azuread = true` (the default is `false`), so Storage Blob and Queue data-plane
+  calls use Entra ID, not the account key (guardrail 7)
+  ([provider reference](https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs)).
 - `azapi` is declared for settings that `azurerm` doesn't expose. It is unused until a work item needs it, and each
   use cites its source in the PR (guardrail 10).
 - `.terraform.lock.hcl` records hashes for `linux_amd64`, `linux_arm64`, `darwin_amd64`, `darwin_arm64` and
@@ -70,7 +73,8 @@ terraform {
 
 ## Validate locally
 
-No Azure sign-in is needed:
+No Azure sign-in is needed. These run locally for now; the CI job that enforces them (`terraform fmt -check`,
+`terraform init -backend=false -lockfile=readonly` and `terraform validate`) ships in #14.
 
 ```text
 terraform fmt -check -recursive
@@ -80,7 +84,7 @@ tflint
 ```
 
 `variables.tf` carries a justified `tflint-ignore-file` for `terraform_unused_declarations`, because the inputs have
-no consumers until M2. Remove it when the resources land. `checkov` joins in M2.
+no consumers until M2. Remove it in #47 (M2-10) when the resources land. `checkov` joins in M2.
 
 ## Working rules
 

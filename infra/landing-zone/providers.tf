@@ -9,6 +9,9 @@ provider "azurerm" {
   # No automatic resource provider registration (the provider default since 5.0). The facilitator registers the
   # providers the landing zone needs before the first plan.
   resource_provider_registrations = "none"
+
+  # Storage Blob and Queue data-plane calls use Entra ID, not the account key (guardrail 7). The provider default is false.
+  storage_use_azuread = true
 }
 
 provider "azapi" {
