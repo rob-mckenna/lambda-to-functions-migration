@@ -681,6 +681,36 @@ test('payload: toolArgs as a JSON string, and snake_case fields', () => {
   assert.equal(evaluatePayload(snake('terraform apply tfplan')).deny, false);
 });
 
+test('payload: an unknown or missing tool name uses the strictest grammar', () => {
+  const unnamed = (command) => [
+    { toolName: 'some_new_shell_tool', toolArgs: { command } },
+    { toolName: '', toolArgs: { command } },
+    { toolArgs: { command } },
+    { tool_input: { command } },
+  ];
+  const benign = ['git status', 'terraform plan -out tfplan', 'terraform apply tfplan', 'echo $HOME', '$CMD'];
+  const destructive = [
+    'terraform destroy',
+    '$tf $action',
+    '"$tf" destroy',
+    '$(echo terraform) destroy',
+    'cmd /v:on /c "set t=terraformx& set a=destroyx& !t:~0,9! !a:~0,7!"',
+    'cmd /v:on /c "set a=xdestroy& terraform !a:~1!"',
+    'cmd /v:on /c "set t=azx& !t:~0,2! group delete -n rg"',
+  ];
+  for (const command of benign) {
+    for (const payload of unnamed(command)) {
+      const verdict = evaluatePayload(payload);
+      assert.equal(verdict.deny, false, `expected allow: ${JSON.stringify(payload)} (${verdict.reason})`);
+    }
+  }
+  for (const command of destructive) {
+    for (const payload of unnamed(command)) {
+      assert.equal(evaluatePayload(payload).deny, true, `expected deny: ${JSON.stringify(payload)}`);
+    }
+  }
+});
+
 test('payload: unusable shapes fail closed', () => {
   for (const payload of [
     null,
