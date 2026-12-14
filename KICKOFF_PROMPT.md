@@ -174,7 +174,20 @@ copilot --agent squad --plugin-dir "$HOME/azure-skills-1.2.149" --yolo
 
 **Sign in to Azure only after the M0-02 live check passes**, and only when the work needs it (from M2 onward). Until
 then, don't run `az login` or `azd auth login` on this machine: the sign-in is shared by every terminal,
-including the squad's. Then sign in with an account that can reach only the sandbox subscription:
+including the squad's. Before the first sign-in, do both of these; if either fails, don't sign in to Azure:
+
+1. **Check that bypass mode is blocked.** Have your Copilot administrator set
+   `permissions.disableBypassPermissionsMode` to `"disable"` in the organization-managed settings for the machines
+   used with Azure; it blocks `--yolo`, `--allow-all` and `/allow-all`
+   ([GitHub Docs](https://docs.github.com/en/copilot/reference/enterprise-administrators/enterprise-managed-settings#permissions)).
+   A value in your own user `settings.json` is only a fallback: you can change it, so it isn't the control. Support
+   for this setting in Copilot CLI 1.0.125 isn't version-verified, so this live check is the gate: start a session
+   with `--yolo` and check that `/allow-all` is refused and `/permissions show` doesn't say allow-all.
+2. **Switch to manual.** A resumed session keeps its saved permission mode. In every session you might resume
+   later, run `/permissions manual` and check that `/permissions show` says manual. Never resume a session after
+   sign-in that ran with `--yolo` or allow-all and wasn't switched; start a fresh session instead.
+
+Then sign in with an account that can reach only the sandbox subscription:
 
 ```bash
 az login
@@ -182,25 +195,20 @@ az account set --subscription "<sandbox-subscription-id>"
 azd auth login
 ```
 
-**From that first sign-in on, no Copilot session on this machine uses `--yolo`**, new or resumed, in any terminal
-(bootstrap guardrail 9). Start and resume like this, in manual or assisted permission mode, and approve every
-change-capable shell or MCP call explicitly:
+**From that first sign-in on, every Copilot session on this machine runs in manual permission mode only**, new or
+resumed, in any terminal (bootstrap guardrail 9): never `--yolo` or allow-all, and never assisted. Assisted mode
+lets a model approve eligible shell, file and URL requests automatically, so it can't stand in for your approval
+([GitHub Docs](https://docs.github.com/en/copilot/concepts/customizations/allowing-safe-commands)). Start and
+resume like this, and approve every change-capable shell or MCP call yourself:
 
 ```bash
 copilot --agent squad --plugin-dir "$HOME/azure-skills-1.2.149"
 copilot --agent squad --plugin-dir "$HOME/azure-skills-1.2.149" --resume
 ```
 
-- Check the mode with `/permissions show`; set it with `/permissions manual` (or `assisted`). Assisted mode is a
-  probabilistic judge, not a security boundary, so it doesn't replace your explicit approval of changes.
-- **Have your Copilot administrator set `permissions.disableBypassPermissionsMode` in the organization-managed
-  settings** for the machines used with Azure. It blocks `--yolo`, `--allow-all` and `/allow-all`. GitHub's
-  managed-settings reference shows the value `"disable"`; Copilot CLI also accepts `true`. A value in your own
-  user `settings.json` is only a fallback: you can change it, so it isn't the control. Verify it once before the
-  first sign-in: start with `--yolo` and check that `/allow-all` is refused and `/permissions show` doesn't say
-  allow-all.
-- Don't resume a session that was started with `--yolo` after signing in unless you have first run
-  `/permissions manual` in it; start a fresh session instead where you can.
+- Run `/permissions show` at the start of every session. If a new session isn't in manual mode, run
+  `/permissions manual` before your first prompt. If a resumed session isn't in manual mode, exit it and start a
+  fresh one.
 - Work item M2-17 (#61) adds a deny for destructive Azure MCP tool calls; it must be done before the first
   `terraform apply` (#52). Until then, MCP calls that change Azure rely on your approval alone.
 

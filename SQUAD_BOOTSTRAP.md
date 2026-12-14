@@ -99,8 +99,9 @@ with Terraform and GitHub Actions, with a central platform team that owns the Az
    `allowSharedKeyAccess = false`; local (key) auth disabled on Service Bus, Cosmos DB and Application Insights;
    Key Vault in RBAC mode; no connection strings containing secrets, SAS tokens or function keys for
    service-to-service calls; public network access disabled on every data plane; function apps reachable
-   inbound only through private endpoints. The only secret in the design is the external partner API key, held
-   in Key Vault.
+   inbound only through private endpoints. Service Bus public network access is Disabled; trusted-services bypass
+   is enabled solely for Event Grid managed-identity delivery; all participant and app access uses private
+   endpoints (§5.4). The only secret in the design is the external partner API key, held in Key Vault.
 8. **Least privilege, documented.** Every role assignment in the reference is listed in
    `docs/architecture/rbac-matrix.md` (principal, role, scope, reason). Workload identities never get Owner,
    Contributor or subscription-scope data roles.
@@ -163,13 +164,22 @@ with Terraform and GitHub Actions, with a central platform team that owns the Az
 
    **Permission mode.** `--yolo` (bypass permissions) is allowed only **before** the first Azure sign-in
    (`az login`, `azd auth login`) on the machine. Once signed in, every session, whether new or resumed and in any
-   terminal, runs in manual or assisted permission mode, never `--yolo`, and a human explicitly approves every
-   change-capable shell or MCP call. The hook doesn't see MCP calls, scripts, encoded commands or file edits, so
-   with prompts bypassed nothing else would stand between an agent and Azure. Assisted mode doesn't replace the
-   approval: the Copilot CLI documents its judge as probabilistic and not a security boundary. For
+   terminal, runs in **manual** permission mode only, never `--yolo` or allow-all and never assisted, and a human
+   explicitly approves every change-capable shell or MCP call. The hook doesn't see MCP calls, scripts, encoded
+   commands or file edits, so with prompts bypassed nothing else would stand between an agent and Azure. Assisted
+   mode is excluded because its model automatically approves eligible shell, file and URL requests that it judges
+   safe, so it can't give that fresh human approval
+   ([GitHub Docs](https://docs.github.com/en/copilot/concepts/customizations/allowing-safe-commands)). A resumed
+   session keeps its saved permission mode, so before the first sign-in every session that may be resumed later
+   is switched with `/permissions manual` and checked with `/permissions show`; a session that ran with `--yolo`
+   or allow-all and wasn't switched is never resumed after sign-in (start a fresh session instead). For
    Azure-authenticated sessions the organization sets the managed Copilot setting
-   `permissions.disableBypassPermissionsMode`, which blocks `--yolo`, `--allow-all` and `/allow-all`
-   (KICKOFF_PROMPT.md §1, step 5). M2-17 (#61) must be done before the first `terraform apply` (#52).
+   `permissions.disableBypassPermissionsMode` to `"disable"`, which blocks `--yolo`, `--allow-all` and
+   `/allow-all`
+   ([GitHub Docs](https://docs.github.com/en/copilot/reference/enterprise-administrators/enterprise-managed-settings#permissions)).
+   Its support in Copilot CLI 1.0.125 isn't version-verified, so a live check before the first sign-in is the gate
+   (KICKOFF_PROMPT.md §1, step 5): if the check fails, nobody signs in to Azure on that machine. M2-17 (#61), the
+   deny for destructive Azure MCP tool calls, must be done before the first `terraform apply` (#52).
 10. **Docs before code.** Verify every SDK call, binding setting, Terraform resource, API version and runtime
     version with the Microsoft Learn MCP server or the Terraform registry before using it, and put the source
     URL in the PR. Anything verified more than 30 days before release is re-verified in M8.
@@ -448,16 +458,18 @@ flowchart LR
   system topic (below) is the one documented exception.
 - Data-plane roles at the narrowest scope: Service Bus Data Receiver / Sender on the specific queue, topic or
   subscription; Storage Blob Data Reader / Contributor on the specific container; Storage Blob Data Owner on the
-  app's host storage account (Learn's minimum for the `AzureWebJobsStorage` identity connection); Cosmos DB's own
-  data-plane roles (Cosmos DB Built-in Data Reader / Data Contributor, which are Cosmos DB SQL role definitions,
-  not Azure RBAC roles) scoped to the database; Key Vault Secrets User on the vault or secret;
+  app's host storage account (Learn's minimum for the `AzureWebJobsStorage` identity connection), plus Storage
+  Table Data Contributor on the same account so the host can persist its diagnostic events
+  ([Learn](https://learn.microsoft.com/azure/azure-functions/manage-connections?pivots=functions-auth-identity&tabs=host#define-connections));
+  Cosmos DB's own data-plane roles (Cosmos DB Built-in Data Reader / Data Contributor, which are Cosmos DB SQL
+  role definitions, not Azure RBAC roles) scoped to the database; Key Vault Secrets User on the vault or secret;
   Monitoring Metrics Publisher on Application Insights for Entra-authenticated telemetry. Verify exact role
   names on Learn.
 - The Event Grid system topic delivers to Service Bus with its own **system-assigned** managed identity, which
   needs Azure Service Bus Data Sender on the participant's `intake` queue. The namespace has firewall and virtual
   network rules, and Learn states that with those rules Event Grid can deliver only with the system-assigned
-  identity (and only with the trusted-services exception enabled); a user-assigned identity can't be used,
-  whether that exception is enabled or not
+  identity (and only with **Allow trusted Microsoft services to bypass this firewall** enabled); a user-assigned
+  identity can't be used, whether that setting is enabled or not
   ([Learn](https://learn.microsoft.com/azure/event-grid/deliver-events-using-managed-identity#firewall-and-virtual-network-rules)).
   The principal exists only after the topic is created, so this is a **staged role assignment owned by the
   platform** (§6), not one of the pre-assigned roles of the user-assigned app identities.
@@ -478,8 +490,13 @@ flowchart LR
   traffic routed through the VNet.
 - Storage (each sub-resource the Functions host needs — verify), Service Bus Premium, Cosmos DB and Key Vault:
   private endpoints, public network access disabled, private DNS zones linked to the VNet.
-- Event Grid push delivery cannot reach a private endpoint, so blob events go Event Grid → Service Bus with
-  delivery by the system topic's system-assigned identity through the trusted-services exception (D5).
+- Event Grid push delivery cannot reach a private endpoint, so blob events go Event Grid → Service Bus, delivered
+  by the system topic's system-assigned identity (D5). Service Bus public network access is Disabled;
+  trusted-services bypass is enabled solely for Event Grid managed-identity delivery; all participant and app
+  access uses private endpoints. The Event Grid leg stays on the Microsoft backbone but doesn't traverse the
+  private endpoint. The bypass setting is namespace-wide, so no other trusted Microsoft service is given a Service
+  Bus data role
+  ([Learn](https://learn.microsoft.com/azure/service-bus-messaging/private-link-service#trusted-microsoft-services)).
 - A NAT gateway on the integration subnets gives a stable egress IP; the partner simulator allow-lists it.
 - Application Insights: local auth disabled, Entra-authenticated ingestion. Azure Monitor Private Link Scope is
   documented as an option, together with its DNS blast radius.
@@ -521,8 +538,9 @@ NoSQL account (local auth disabled, public access disabled); Azure Bastion and a
 toolchain installed from configurable feeds; the **partner simulator** (hosted on Azure Container Apps or Azure
 App Service in the VNet, not on Azure Functions, so no Functions code appears on `main`, guardrail 6 and N-05;
 public HTTPS, allow-listed to the NAT egress IP, API-key protected, records notifications and exposes a query
-endpoint for the e2e test); optional policy assignments (`policy_mode = audit | deny`) that mimic enterprise
-guardrails (no public network access, no shared key, local auth disabled).
+endpoint for the e2e test); policy assignments that mimic enterprise guardrails (no public network access, no
+shared key, local auth disabled): the two storage policies on participant resource groups are always `deny`
+(below), and the rest follow `policy_mode = audit | deny`.
 
 **Per participant** (from a `participants` list): resource group `rg-bx-<alias>`; integration subnet(s);
 Service Bus entities in the shared namespace, prefixed with the alias (queues `intake`, `validate`, `notify`;
@@ -559,31 +577,51 @@ until it has run, and it runs again if the participant re-creates the topic, bec
 Participants can't make this assignment themselves (the condition below). The environment runbook covers the run
 order.
 
-**Participant rights in `rg-bx-<alias>` only:** Contributor, plus Role Based Access Control Administrator
+**Participant rights in `rg-bx-<alias>` only:** Contributor (acceptable only together with the mandatory Deny
+policies below), plus Role Based Access Control Administrator
 (`f58310d9-a9f6-439a-9e8d-f62e7b41a168`) with an ABAC condition on both `Microsoft.Authorization/roleAssignments/write`
 and `Microsoft.Authorization/roleAssignments/delete`
 ([Learn: delegate role assignment management with conditions](https://learn.microsoft.com/azure/role-based-access-control/delegate-role-assignments-portal),
 [examples](https://learn.microsoft.com/azure/role-based-access-control/delegate-role-assignments-examples#example-constrain-roles-and-specific-groups)).
 An assignment is allowed, or a removal is allowed, only when **both** hold: the role definition is one of the
-five below, and the principal is one of the participant's three function-app identity principal IDs. The condition
+six below, and the principal is one of the participant's three function-app identity principal IDs. The condition
 tests `@Request[...]` for the write and `@Resource[...]` for the delete, with `ForAnyOfAnyValues:GuidEquals` on
-`RoleDefinitionId` and on `PrincipalId`, as in Learn's example. The landing zone builds it from the identities'
-principal IDs.
+`RoleDefinitionId` (exactly the six role definition IDs in the table) and on `PrincipalId`, as in Learn's example.
+The landing zone builds it from the identities' principal IDs.
 
 | Allowed role (built-in) | Role definition ID | Use |
 |---|---|---|
 | Storage Blob Data Owner | `b7e6dc6d-f1e8-4753-8033-0f276bb0955b` | App identity on its host storage account (`AzureWebJobsStorage`) |
+| Storage Table Data Contributor | `0a9a7e1f-b9d0-4cc4-a60d-0319b160aaa3` | App identity on its host storage account (Functions host diagnostic events) |
 | Storage Blob Data Contributor | `ba92f5b4-2d11-453d-a403-e96b0029c9fe` | App identity on its containers and the deployment storage |
 | Storage Blob Data Reader | `2a2b9908-6ea1-4ae2-8e65-a410df84e7d1` | App identity on containers it only reads |
 | Key Vault Secrets User | `4633458b-17de-408a-b874-0445c86b69e6` | App identity on the vault or secret |
 | Monitoring Metrics Publisher | `3913510d-42f4-4e42-8a64-420c390055eb` | App identity on Application Insights |
 
 No other role is assignable (no Owner, User Access Administrator, Contributor or Service Bus role), and no other
-principal can receive these five: not the participant, another participant, a group or any other service
+principal can receive these six: not the participant, another participant, a group or any other service
 principal. Participants make those assignments themselves for their apps, for example the app layer's storage and
 Key Vault roles. Only if the tenant blocks conditional role delegation does the fallback apply: the landing zone
 pre-assigns those resource-group roles in Terraform as well. That fallback is separate from the shared-entity
 roles above, which the landing zone always pre-assigns.
+
+**Mandatory Deny policies on participant resource groups.** The landing zone assigns two built-in Azure Policy
+definitions to every `rg-bx-<alias>` with the **Deny** effect, whatever `policy_mode` says
+([Learn: built-in policy definitions for Storage](https://learn.microsoft.com/azure/storage/common/policy-reference)):
+
+| Built-in policy definition | Definition ID | Denies |
+|---|---|---|
+| Storage accounts should prevent shared key access | `8c6a50c6-9ffd-4ae7-986f-5fa6111f9a54` | A storage account created or updated with Shared Key access allowed |
+| Storage accounts should disable public network access | `b2982f36-99f2-4db5-8eff-283140c09693` | A storage account created or updated with public network access not Disabled |
+
+They are needed because Contributor includes `Microsoft.Storage/storageAccounts/listkeys/action` and can change
+`allowSharedKeyAccess`, so without a Deny a participant could re-enable Shared Key, read a key and reach storage
+data without any of the six roles above
+([Learn](https://learn.microsoft.com/azure/storage/common/authorization-resource-provider),
+[Learn](https://learn.microsoft.com/azure/storage/common/shared-key-authorization-prevent)). Policy assignments
+and policy exemptions belong to the platform team: participants can't create exemptions or change or remove the
+assignments (Contributor excludes `Microsoft.Authorization/*/Write` and `Microsoft.Authorization/*/Delete`, and
+the RBAC Administrator grant covers role assignments only).
 
 **Participant troubleshooting and read access (§5.3) is a separate grant**, not part of the participant's
 role-assignment rights, and participants can't give it to themselves. The facilitator makes it, time-boxed, for
@@ -833,7 +871,7 @@ evidence where noted. The others stay open.
 | L-03 | IaC flavour offered to participants | Terraform; Bicep as an appendix only if the dry-run shows Terraform friction | M3 | Open |
 | L-04 | Participant connectivity to private resources | Bastion + jumpbox; in-network runner for deployments; temporary IP allow-listing for demos only, off by default | M2 (confirm in M3) | **Decided:** Azure Bastion plus a shared Linux jumpbox with Entra ID SSH sign-in, about one jumpbox per 10 participants; reserve a subnet for future self-hosted runners |
 | L-05 | Shared or per-participant data services | Shared Service Bus Premium namespace and Cosmos DB account, with per-participant entities and databases | M2 | **Decided:** shared Service Bus Premium namespace and shared Cosmos DB account; per-participant entities prefixed with the participant alias (§6). Because participants have no role-assignment rights in the shared resource group, the landing zone pre-assigns each participant's data-plane roles on their own entities (see L-06) |
-| L-06 | Participant role-assignment rights | Condition-constrained RBAC Administrator at their own scopes; the production pattern is taught through `role-requests.yaml` | M2 | **Decided (Q1):** Role Based Access Control Administrator on each participant's resource group **only**, with an ABAC condition on role-assignment write and delete that allows exactly five named built-in roles (§6 lists names and GUIDs) and only the participant's three function-app identity principals. Roles on shared entities are pre-assigned by the landing zone: Azure Service Bus Data Sender / Receiver on the participant's own queues, topic and subscriptions, and the Cosmos DB data-plane role on the participant's database, for the participant's three app identities (§6; exposed as landing-zone outputs). The Event Grid system topic delivers with its own system-assigned identity (the firewalled namespace rules out a user-assigned one); its Azure Service Bus Data Sender on `intake` is a staged, platform-owned assignment (§6). Participant troubleshooting and read access is a separate, time-boxed grant controlled by the facilitator. The fallback (roles pre-assigned in Terraform) applies only if the tenant blocks conditional delegation, and covers the participant-resource-group roles, not the shared-entity roles, which are always pre-assigned |
+| L-06 | Participant role-assignment rights | Condition-constrained RBAC Administrator at their own scopes; the production pattern is taught through `role-requests.yaml` | M2 | **Decided (Q1):** Role Based Access Control Administrator on each participant's resource group **only**, with an ABAC condition on role-assignment write and delete that allows exactly six named built-in roles (§6 lists names and GUIDs) and only the participant's three function-app identity principals. Roles on shared entities are pre-assigned by the landing zone: Azure Service Bus Data Sender / Receiver on the participant's own queues, topic and subscriptions, and the Cosmos DB data-plane role on the participant's database, for the participant's three app identities (§6; exposed as landing-zone outputs). The Event Grid system topic delivers with its own system-assigned identity (the firewalled namespace rules out a user-assigned one); its Azure Service Bus Data Sender on `intake` is a staged, platform-owned assignment (§6). Participant troubleshooting and read access is a separate, time-boxed grant controlled by the facilitator. The fallback (roles pre-assigned in Terraform) applies only if the tenant blocks conditional delegation, and covers the participant-resource-group roles, not the shared-entity roles, which are always pre-assigned |
 | L-07 | Sync-invoke path (needs an Entra app registration) | Default: redesign to async; HTTPS + Entra as an advanced exercise when the tenant allows app registrations | M4 | Open |
 | L-08 | Region and quotas | A region with Flex Consumption, Service Bus Premium and Cosmos DB, and enough Flex memory quota for the cohort | M2 | **Decided:** `westus3`; Flex Consumption `maximumInstanceCount` = 5 on every app. Flex applies the maximum to on-demand instances in each per-function scale group, not to the app as a whole ([Learn](https://learn.microsoft.com/azure/azure-functions/event-driven-scaling?tabs=flex-consumption-plan#limit-scale-out)): HTTP triggers share one group, Blob (Event Grid) triggers one, Durable triggers one, and every other trigger gets its own. An app can therefore run up to 5 × its scale groups; the reference has six groups across the three apps (no HTTP, Blob or Durable triggers, so one per function). The Platform Engineer checks regional support in M2 and computes the quota check (work item M2-11) from that worst case: 5 instances per scale group × the scale groups per app, summed over the apps (6 for the reference, so 30 on-demand instances per participant) × participants, at 2,048 MB each, against the regional Flex Consumption memory quota. If it exceeds the quota, the Platform Engineer proposes a mitigation for the product owner's approval |
 | L-09 | AWS-side definitions | SAM primary; a Terraform equivalent only if M3 shows the skill treats Terraform-defined Lambdas differently | M3 (confirm) | **Decided:** SAM primary, plus an `aws/terraform/` equivalent built in M1 before the freeze (P1). Synthetic, never deployed, `terraform validate` only |
@@ -917,8 +955,9 @@ Rules:
 
 Region; naming prefix; address space; participant list; approved registries (npm, Maven, container images, OS
 packages); Copilot policies (CLI, plugins and marketplaces, MCP allowlist or registry, cloud agent, models);
-runner model; Entra permissions for app registrations; policy mode (`audit` or `deny`); APM export target; the
-standards skill (`ORG-CUSTOMIZE` markers); the `LAB_DENYLIST` secret; the sample estate's size and mix.
+runner model; Entra permissions for app registrations; policy mode for the optional policies (`audit` or `deny`;
+the participant storage policies are always `deny`, §6); APM export target; the standards skill (`ORG-CUSTOMIZE`
+markers); the `LAB_DENYLIST` secret; the sample estate's size and mix.
 
 ---
 
