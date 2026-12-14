@@ -238,5 +238,15 @@
     "status": "active",
     "createdAt": "2026-12-14T16:35:45.163Z",
     "updatedAt": "2026-12-14T16:35:45.163Z"
+  },
+  {
+    "id": "e7225ecb-4bc7-49e2-8652-90445e8a0bde",
+    "class": "DECISION",
+    "loadGuidance": "ALWAYS",
+    "title": "Q17–Q20: Naming ADR 0001 decisions (#17, PR #66)",
+    "path": ".squad\\decisions\\inbox\\rob-mckenna-via-copilot-q17-q20-naming-adr-0001-decisions-17-pr-66-e7225ecb.md",
+    "status": "active",
+    "createdAt": "2026-12-14T20:29:51.935Z",
+    "updatedAt": "2026-12-14T20:29:51.935Z"
   }
 ]
