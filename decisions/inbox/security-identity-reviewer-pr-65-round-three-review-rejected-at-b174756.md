@@ -1,0 +1,5 @@
+### 2026-12-14T21-21-02: PR #65 round-three review rejected at b174756
+**By:** security-identity-reviewer
+**What:** PR #65 round-three review rejected at b174756
+**References:** PR #65, Issue #8, Issue #14, SQUAD_BOOTSTRAP.md guardrail 1, Q15 option A
+**Why:** REQUEST CHANGES on PR #65 at b174756. H1 regex performance, H2 Q15 fixed-set integrity, and H3 binary/unreadable handling are resolved. M4 remains partially unresolved: valid IDN email domains requiring Unicode combining marks bypass detection, and whole-line package/import exclusions plus first-label blacklisting suppress real internal hosts such as URLs on import lines and config.corp/data.lan. Next revision must be owned by a newly spawned Security Tooling Engineer; Tester, Platform Engineer, and Functions Migration Engineer are locked out for this revision cycle. Comment: https://github.com/rob-mckenna/lambda-to-functions-migration/pull/65#issuecomment-7714270770
