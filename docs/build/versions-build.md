@@ -1,0 +1,62 @@
+# Build-time tool versions
+
+Tools used only to build and maintain this lab, not to run it. This file is a build-time document: the participant
+edition (`SQUAD_BOOTSTRAP.md` §10) excludes everything under `docs/build/`, and `docs/versions.md` lists the
+participant toolchain and doesn't mention anything here. Guardrail 11 (pinned, recorded versions) covers both files.
+
+Tools that participants also use (Copilot CLI, Azure Skills plugin, Azure CLI, Terraform and the rest) are recorded
+once, in [`docs/versions.md`](../versions.md).
+
+**Verified** is the version we ran or looked up, with the date (YYYY-MM-DD). **To verify** means nobody has checked
+it yet.
+
+| Tool | Pin | Check | Verified | Source |
+|---|---|---|---|---|
+| Squad CLI (`@bradygaster/squad-cli`) | Pinned 2.0.0, the same on every machine that works on the repository (`KICKOFF_PROMPT.md` §1 step 2) | `squad --version` | 2.0.0, run, 2026-12-13. npm `latest` is also 2.0.0, 2026-12-13 | [npm package](https://www.npmjs.com/package/@bradygaster/squad-cli) |
+| Squad state MCP server (`squad_state` entry in `.mcp.json`) | Pinned to the installed Squad CLI version: `x-squad.version` 2.0.0, and the `npx` fallback names `@bradygaster/squad-cli@2.0.0`. Never `insider` or `latest` (§14 rule 6) | Read `.mcp.json` | 2.0.0 read, 2026-12-13 | [npm package](https://www.npmjs.com/package/@bradygaster/squad-cli) |
+| Node.js for the Squad CLI and `.github/hooks/` guard scripts (#57) | Minimum 22.5 (`KICKOFF_PROMPT.md` §1) | `node --version` | 26.13.0, run, 2026-12-13, which satisfies the minimum | [Node.js release index](https://nodejs.org/dist/index.json) |
+| Microsoft Learn MCP server (`mslearn` entry in `.mcp.json`) | Remote HTTP service, `https://learn.microsoft.com/api/mcp`; it has no client version to pin | Read `.mcp.json`; the server's tools list in a session | Entry read, 2026-12-13 | [Microsoft Learn MCP](https://learn.microsoft.com/training/support/mcp) |
+| Terraform MCP server (optional, P2) | To verify (pin when it's added, §14) | Read `.mcp.json` | To verify: not added yet | [HashiCorp Terraform MCP server](https://github.com/hashicorp/terraform-mcp-server) |
+| GitHub Actions used in CI | To verify (each action pinned by commit SHA when the workflow is added) | Read `.github/workflows/` | To verify: no CI workflow yet | [GitHub Actions security hardening](https://docs.github.com/actions/security-for-github-actions/security-guides/security-hardening-for-github-actions#using-third-party-actions) |
+| Markdown lint and link-check tools | To verify (pinned when their configuration is added) | To verify | To verify: not added yet | — |
+
+## Azure Skills plugin pin in build sessions
+
+Build sessions use the same plugin pin as participants (tag `v1.2.149`, commit
+`6ba8673946c3571c5b0dcf51fe0422cc26d2ada6`), so what maintainers see matches what a participant gets. The commands
+are in [`docs/versions.md`](../versions.md#how-the-azure-skills-plugin-is-pinned), and `KICKOFF_PROMPT.md` step 3
+uses the same `--plugin-dir` route in a separate `COPILOT_HOME` (`.copilot-squad`).
+
+The Squad session and the M3 dry-run are different sessions. The dry-run uses a clean `COPILOT_HOME` with only the
+pinned plugin, so Squad's agents, skills and `.mcp.json` entries can't reach it.
+
+## Q5 and M3 dry-run checks
+
+- Q5=A (product-owner decision): in VS Code, Azure skills come from the GitHub Copilot for Azure extension
+  (`ms-azuretools.vscode-azure-github-copilot` 1.0.256), not from the pinned Azure Skills plugin v1.2.149 used by
+  Copilot CLI sessions.
+- Any VS Code/CLI behavior difference is an M3 finding, recorded in `docs/facilitator/skill-gap-log.md`, not a merge
+  blocker.
+- M3-02 dry-run check (signed-in session, manual permission mode only, guardrail 9): run `/mcp list` and confirm the
+  Azure MCP server is `connected`.
+
+## `--from-github` evaluation follow-up (Lead decision)
+
+Checked 2026-12-13: `copilot plugin install --help` documents `--from-github` with descriptor and bundle digests, but
+the Azure Skills `v1.2.149` release does not publish a copyable digest-pinned install command. The only published
+one-click install link is marketplace-based.
+
+Decision and ownership:
+- Keep `--plugin-dir` as the primary pinned route for now.
+- Follow-up owner: `functions-migration-engineer` in M3-02 (re-check there and in M8 re-verification).
+- If Azure Skills publishes a digest-pinned command, promote `--from-github` to primary and keep `--plugin-dir` as
+  fallback.
+
+## Notes
+
+- Guardrail 11 requires the Squad version to be recorded with a verified date. It lives here, and not in
+  `docs/versions.md`, because the participant-edition release check fails on any mention of the word "squad" (§10)
+  (decision N-10).
+- Don't run `squad copilot` in this repository: it writes a Squad block into `.github/copilot-instructions.md`,
+  which participants receive.
+- Re-verify every row at least 30 days before release (guardrail 10, milestone M8).
