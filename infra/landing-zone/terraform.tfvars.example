@@ -1,0 +1,25 @@
+# Example only. Copy to terraform.tfvars (untracked) and set the sandbox values.
+# Guardrail 9: `az account show` must return this subscription before any command that changes Azure.
+subscription_id = "00000000-0000-0000-0000-000000000000"
+tenant_id       = "00000000-0000-0000-0000-000000000000"
+
+location      = "westus3"
+name_prefix   = "bx"
+address_space = ["10.40.0.0/16"]
+
+# Two test participants for the first apply.
+participants = ["p01", "p02"]
+
+policy_mode = "deny" # or "audit"
+
+# Approved feeds for the jumpbox toolchain. Use your organization's feeds and never put credentials in a URL.
+approved_feeds = {
+  npm       = "https://npm.example.com/"
+  maven     = "https://maven.example.com/"
+  container = "registry.example.com"
+  os        = "https://packages.example.com/"
+}
+
+tags = {
+  purpose = "lab-sandbox"
+}
