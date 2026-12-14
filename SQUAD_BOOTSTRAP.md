@@ -79,7 +79,8 @@ with Terraform and GitHub Actions, with a central platform team that owns the Az
    On this repository it skips `.squad/**` and Squad's own skills and templates; it scans the participant edition
    (§10) in full. The only allowlisted matches are the pattern definitions in this file and in the script,
    `example.com`, the all-zeros GUID, the Copilot noreply commit trailer, `Copilot-Session` UUID commit trailers
-   and the copyright line in `LICENSE` (N-06).
+   and the copyright line in `LICENSE` (N-06). Built-in Azure role and policy definition IDs listed, with name and
+   Microsoft Learn source, in `scripts/check-agnostic.allowlist.json` are also allowed (Q15).
    Never write a denylist term into the repo, not even in a test. Customer-specific work (Module 8, real
    inventories, real ADRs) happens in the customer's own fork or repository, never upstream.
 2. **Public sources only.** Cite Microsoft Learn, GitHub Docs, AWS documentation and public repositories. No
@@ -901,7 +902,7 @@ evidence where noted. The others stay open.
 | N-03 | Routing exceptions (dry-run files, `data/` and test stubs, CI gate scripts versus workflow YAML, the standards skill, `.github/hooks/**` and other `tests/**`) | §11.1; §11.2 |
 | N-04 | Terraform state: `azurerm` backend in a separate bootstrap storage account (Entra auth, shared keys off, versioning, soft delete, `CanNotDelete` lock), created once by the product owner under guardrail 9; local state only as a fallback | §6; guardrail 9 |
 | N-05 | The partner simulator runs on Azure Container Apps or App Service in the VNet, not on Azure Functions | §6; guardrail 6 |
-| N-06 | check-agnostic skips `.squad/**` and Squad's skills and templates on this repository and scans the participant edition in full; allowlist as listed in guardrail 1 | Guardrail 1 |
+| N-06 | check-agnostic skips `.squad/**` and Squad's skills and templates on this repository and scans the participant edition in full; allowlist as listed in guardrail 1, plus the built-in Azure role and policy definition IDs listed in `scripts/check-agnostic.allowlist.json` (Q15) | Guardrail 1 |
 | N-10 | Build-time tools (Squad and the like) are recorded in `docs/build/versions-build.md`, excluded from the participant edition; `docs/versions.md` lists only the participant toolchain; participant-facing files never mention Squad | Guardrail 11; §3; §10 |
 | N-12 | The Lead's own PRs are reviewed by the path's natural specialist plus the product owner; Fact Checker is advisory only | §11.2; §11.3 |
 

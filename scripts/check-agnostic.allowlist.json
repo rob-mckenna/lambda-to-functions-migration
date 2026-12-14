@@ -1,41 +1,101 @@
 {
-  "version": 1,
+  "version": 2,
   "rules": [
     {
-      "id": "bootstrap-pattern-definitions",
-      "pathRegex": "^SQUAD_BOOTSTRAP\\.md$",
-      "lineRegex": "LAB_DENYLIST|check-agnostic|email addresses|GUIDs outside documented placeholders|\\*\\.sharepoint\\.com|internal host names|all-zeros GUID|Copilot-Session UUID"
-    },
-    {
-      "id": "script-pattern-definitions",
-      "pathRegex": "^scripts/check-agnostic$",
-      "lineRegex": "email-address|sharepoint-host|internal-host|DEFAULT_DENYLIST_ENV|Copilot-Session"
-    },
-    {
-      "id": "example-domain",
-      "matchRegex": "example\\.com",
+      "id": "example-domain-email",
+      "description": "The example.com domain and its subdomains only; lookalike domains do not match",
+      "ruleId": "email-address",
+      "matchRegex": "(?:[^@\\s]+@)?(?:[a-z0-9-]+\\.)*example\\.com",
       "matchFlags": "i"
     },
     {
       "id": "all-zeros-guid",
+      "description": "Placeholder GUID; tests/hooks/deny-destructive.test.cjs uses it in an az account set example",
       "ruleId": "guid",
-      "matchRegex": "^00000000-0000-0000-0000-000000000000$",
+      "matchRegex": "00000000-0000-0000-0000-000000000000",
       "matchFlags": "i"
     },
     {
       "id": "copilot-noreply-trailer",
-      "lineRegex": "^Co-authored-by:\\s*Copilot\\s*<223556219\\+Copilot@users\\.noreply\\.github\\.com>$",
-      "lineFlags": "i"
+      "description": "Copilot noreply Co-authored-by trailer in commit messages",
+      "ruleId": "email-address",
+      "sourceKind": "commit",
+      "lineRegex": "Co-authored-by:\\s*Copilot\\s*<223556219\\+Copilot@users\\.noreply\\.github\\.com>",
+      "lineFlags": "i",
+      "matchRegex": "223556219\\+Copilot@users\\.noreply\\.github\\.com",
+      "matchFlags": "i"
     },
     {
       "id": "copilot-session-trailer",
+      "description": "Copilot-Session UUID trailer in commit messages",
       "ruleId": "guid",
-      "lineRegex": "^Copilot-Session:\\s*[0-9A-Fa-f-]{36}$"
+      "sourceKind": "commit",
+      "lineRegex": "Copilot-Session:\\s*[0-9a-f-]{36}",
+      "lineFlags": "i",
+      "matchRegex": "[0-9a-f-]{36}",
+      "matchFlags": "i"
+    }
+  ],
+  "builtInIds": [
+    {
+      "id": "f58310d9-a9f6-439a-9e8d-f62e7b41a168",
+      "name": "Role Based Access Control Administrator",
+      "kind": "role",
+      "source": "https://learn.microsoft.com/azure/role-based-access-control/built-in-roles/privileged#role-based-access-control-administrator"
     },
     {
-      "id": "license-copyright-line",
-      "pathRegex": "^LICENSE$",
-      "lineRegex": "^Copyright \\(c\\) 2026 Rob McKenna$"
+      "id": "b7e6dc6d-f1e8-4753-8033-0f276bb0955b",
+      "name": "Storage Blob Data Owner",
+      "kind": "role",
+      "source": "https://learn.microsoft.com/azure/role-based-access-control/built-in-roles/storage#storage-blob-data-owner"
+    },
+    {
+      "id": "0a9a7e1f-b9d0-4cc4-a60d-0319b160aaa3",
+      "name": "Storage Table Data Contributor",
+      "kind": "role",
+      "source": "https://learn.microsoft.com/azure/role-based-access-control/built-in-roles/storage#storage-table-data-contributor"
+    },
+    {
+      "id": "ba92f5b4-2d11-453d-a403-e96b0029c9fe",
+      "name": "Storage Blob Data Contributor",
+      "kind": "role",
+      "source": "https://learn.microsoft.com/azure/role-based-access-control/built-in-roles/storage#storage-blob-data-contributor"
+    },
+    {
+      "id": "2a2b9908-6ea1-4ae2-8e65-a410df84e7d1",
+      "name": "Storage Blob Data Reader",
+      "kind": "role",
+      "source": "https://learn.microsoft.com/azure/role-based-access-control/built-in-roles/storage#storage-blob-data-reader"
+    },
+    {
+      "id": "4633458b-17de-408a-b874-0445c86b69e6",
+      "name": "Key Vault Secrets User",
+      "kind": "role",
+      "source": "https://learn.microsoft.com/azure/role-based-access-control/built-in-roles/security#key-vault-secrets-user"
+    },
+    {
+      "id": "3913510d-42f4-4e42-8a64-420c390055eb",
+      "name": "Monitoring Metrics Publisher",
+      "kind": "role",
+      "source": "https://learn.microsoft.com/azure/role-based-access-control/built-in-roles/monitor#monitoring-metrics-publisher"
+    },
+    {
+      "id": "8c6a50c6-9ffd-4ae7-986f-5fa6111f9a54",
+      "name": "Storage accounts should prevent shared key access",
+      "kind": "policy",
+      "source": "https://learn.microsoft.com/azure/storage/common/policy-reference"
+    },
+    {
+      "id": "b2982f36-99f2-4db5-8eff-283140c09693",
+      "name": "Storage accounts should disable public network access",
+      "kind": "policy",
+      "source": "https://learn.microsoft.com/azure/storage/common/policy-reference"
+    },
+    {
+      "id": "12d4fa5e-1f9f-4c21-97a9-b99b3c6611b5",
+      "name": "Azure Key Vault should use RBAC permission model",
+      "kind": "policy",
+      "source": "https://learn.microsoft.com/azure/key-vault/policy-reference"
     }
   ]
 }
