@@ -1,0 +1,56 @@
+# Example npm configuration for an organisation's private package feed.
+#
+# Nothing in this repository requires the public npm registry. Point npm at the
+# feed your organisation approves (Azure Artifacts, Artifactory, Nexus, a
+# proxy of the public registry, and so on).
+#
+# How to use this file
+#   1. Copy it to .npmrc in the project root (or to ~/.npmrc for all projects):
+#        cp .npmrc.example .npmrc            (macOS, Linux, WSL)
+#        Copy-Item .npmrc.example .npmrc     (PowerShell)
+#   2. Replace the placeholder host and path with your feed's registry URL.
+#   3. Provide NPM_TOKEN through the environment. Never write a token into this
+#      file or into .npmrc, and never type it into a command: it would be kept
+#      in shell history and terminal logs.
+#      - In CI, inject it from the pipeline's secret store or a secret manager.
+#      - Locally, use a masked prompt that does not record the value:
+#          read -rsp 'NPM token: ' NPM_TOKEN && export NPM_TOKEN         (bash)
+#          $env:NPM_TOKEN = Read-Host -MaskInput 'NPM token'     (PowerShell 7+)
+#        Windows PowerShell 5.1 has no -MaskInput. Use this instead:
+#          $s = Read-Host 'NPM token' -AsSecureString
+#          $env:NPM_TOKEN = [System.Net.NetworkCredential]::new('', $s).Password
+#        The variable lasts only for that shell session.
+#
+# Keep .npmrc out of version control: it is a local copy that can reference
+# credentials. Only this .example file is committed.
+#
+# Syntax notes (https://docs.npmjs.com/cli/configuring-npm/npmrc):
+#   - Lines starting with # or ; are comments.
+#   - ${VARIABLE_NAME} is replaced with the environment variable's value. Set
+#     the variable before running npm; an unset variable means no valid
+#     credentials are sent and the feed rejects the request.
+#   - Credentials (_authToken, _auth, username, _password) must be scoped to a
+#     registry with a "//host/path/:" prefix so they are never sent to another
+#     host. The scope has no protocol and keeps the trailing slash.
+
+# Registry used for all packages without a scope.
+registry=https://pkgs.example.com/npm/registry/
+
+# Token for that registry. The prefix must match the registry URL above, minus
+# the "https:" part.
+//pkgs.example.com/npm/registry/:_authToken=${NPM_TOKEN}
+
+# Optional: route only one scope to the feed and leave everything else alone.
+# Use this instead of the unscoped registry above if the feed hosts only your
+# organisation's own packages.
+# @example-org:registry=https://pkgs.example.com/npm/registry/
+
+# Optional: feeds that use basic authentication instead of a bearer token
+# (Azure Artifacts is one example). _password is the base64-encoded token, so
+# store the already-encoded value in the environment variable. Use this block
+# instead of the _authToken line above.
+# //pkgs.example.com/npm/registry/:username=${NPM_FEED_USER}
+# //pkgs.example.com/npm/registry/:_password=${NPM_FEED_PASSWORD_BASE64}
+
+# Optional: a corporate CA bundle for TLS inspection (path only, no secrets).
+# cafile=${NPM_CAFILE}
