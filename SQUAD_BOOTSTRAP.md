@@ -76,6 +76,10 @@ with Terraform and GitHub Actions, with a central platform team that owns the Az
    branch names, decisions or test data. The product owner keeps a private denylist in the `LAB_DENYLIST`
    GitHub Actions secret; `scripts/check-agnostic` runs in CI and fails on any denylist hit and on generic
    patterns (email addresses, GUIDs outside documented placeholders, `*.sharepoint.com`, internal host names).
+   On this repository it skips `.squad/**` and Squad's own skills and templates; it scans the participant edition
+   (§10) in full. The only allowlisted matches are the pattern definitions in this file and in the script,
+   `example.com`, the all-zeros GUID, the Copilot noreply commit trailer, `Copilot-Session` UUID commit trailers
+   and the copyright line in `LICENSE` (N-06).
    Never write a denylist term into the repo, not even in a test. Customer-specific work (Module 8, real
    inventories, real ADRs) happens in the customer's own fork or repository, never upstream.
 2. **Public sources only.** Cite Microsoft Learn, GitHub Docs, AWS documentation and public repositories. No
@@ -87,16 +91,18 @@ with Terraform and GitHub Actions, with a central platform team that owns the Az
    `azure-validate` → `azure-deploy`. Where the skill's output conflicts with a decision card or the standards
    skill, the lab teaches the fix as a visible step and logs it in `docs/facilitator/skill-gap-log.md`. Never
    pre-shape the source code so the skill looks better than it is.
-5. **`aws/` is frozen after M1** (tag `aws-source-v1`). A change needs an ADR, product-owner approval, a green
-   characterization run and regenerated checkpoints.
+5. **`aws/` is frozen after M1** (tag `aws-source-v1`). A change needs a maintainer ADR (`docs/architecture/adr/`,
+   N-02), product-owner approval, a green characterization run and regenerated checkpoints.
 6. **`main` contains no Azure Functions code.** The reference solution lives on the `solution` branch and the
    catch-up states on `checkpoint/module-<n>` branches; otherwise the skill's assessment would see the answer.
 7. **Keyless and private target state.** Managed identity for every Azure-to-Azure call; storage
    `allowSharedKeyAccess = false`; local (key) auth disabled on Service Bus, Cosmos DB and Application Insights;
-   Key Vault in RBAC mode; no connection strings containing secrets, SAS tokens or function keys for
-   service-to-service calls; public network access disabled on every data plane; function apps reachable
-   inbound only through private endpoints. The only secret in the design is the external partner API key, held
-   in Key Vault.
+   Key Vault in RBAC mode (enforced on participant resource groups by a mandatory Deny policy, §6); no connection
+   strings containing secrets, SAS tokens or function keys for service-to-service calls; public network access
+   disabled on every data plane; function apps reachable
+   inbound only through private endpoints. Service Bus public network access is Disabled; trusted-services bypass
+   is enabled solely for Event Grid managed-identity delivery; all participant and app access uses private
+   endpoints (§5.4). The only secret in the design is the external partner API key, held in Key Vault.
 8. **Least privilege, documented.** Every role assignment in the reference is listed in
    `docs/architecture/rbac-matrix.md` (principal, role, scope, reason). Workload identities never get Owner,
    Contributor or subscription-scope data roles.
@@ -109,16 +115,83 @@ with Terraform and GitHub Actions, with a central platform team that owns the Az
    - **stop and ask the human** if the plan destroys or replaces anything, touches anything outside the lab
      resource groups, or changes names, SKUs or network posture.
 
-   No ad hoc `az`, portal or MCP changes (no drift). **Human only:** `terraform destroy`, `az group delete`,
-   deleting role assignments outside Terraform, creating Entra app registrations, tenant-wide settings and
-   anything outside the sandbox subscription.
+   No ad hoc `az`, portal or MCP changes (no drift). **Human only:** `terraform destroy`, `az group delete` (and
+   equivalents such as `azd down` and `Remove-AzResourceGroup`), deleting role assignments outside Terraform,
+   creating Entra app registrations, tenant-wide settings and anything outside the sandbox subscription.
+
+   **Enforcement (build time).** A repository `preToolUse` hook in `.github/hooks/` (N-01) checks every shell
+   command an agent runs in Copilot CLI (`bash`, `powershell`) and every input sent to a running shell session
+   (`write_bash`, `write_powershell`: tool names that the public hooks reference doesn't list, to be confirmed
+   in the M0-02 live check). Inner shell calls made through `run_program` (programmatic tool calling, a preview
+   feature that is off by default) are documented to re-fire the hook, and the live check confirms that too. It
+   refuses:
+   - `terraform destroy` and `tofu destroy`;
+   - `-destroy` or `--destroy` on any `terraform` or `tofu` subcommand, including `plan -destroy`;
+   - `terraform apply` or `tofu apply` without a saved plan file named `tfplan` or `*.tfplan`
+     (`plan -out plan.out` followed by `apply plan.out` is refused);
+   - any use of `TF_CLI_ARGS`, `TF_CLI_ARGS_plan` or `TF_CLI_ARGS_apply`, because Terraform appends them to the
+     command line and they can inject `-destroy`;
+   - `az group delete`, `azd down` and `Remove-AzResourceGroup`, including with global options before the
+     subcommand, a path or `.exe`/`.cmd` suffix on the executable, and inside `bash -c`, `pwsh -c`, `cmd /c` or
+     `Invoke-Expression` strings.
+
+   It fails closed on input it can't trust: a payload it can't read is refused, as is an unparseable command
+   (for example an unterminated quote) that mentions a blocked command, and a hook crash or non-zero exit
+   refuses the call. Only a host timeout lets a call run (it fails open). It is a seatbelt, not a sandbox:
+   - it runs only in a trusted folder, and the `disableAllHooks` setting (or listing it in `disabledHooks`)
+     turns it off; only a policy-level hook can make it non-optional;
+   - **any text that mentions a blocked command is refused**, not just a command that would run it, so a
+     commit message or PR body that quotes one fails. Write them from a file (`git commit -F <file>`,
+     `gh pr create --body-file <file>`, `gh pr comment --body-file <file>`);
+   - it sees only the text passed to the shell tool. It doesn't see commands inside a script that text runs,
+     variable indirection, encoded commands or a command split across two shell inputs, and it doesn't inspect
+     MCP tool calls (Azure MCP included), file-edit tools or the portal. This guardrail and the permission rule
+     below govern those; M2-17 (#61) adds a deny for destructive Azure MCP tool calls before the first
+     `terraform apply`;
+   - further patterns (for example `az resource delete`, `az rest --method delete`, Complete-mode deployments,
+     deployment-stack `deleteAll` and the other bypass forms found in the #57 reviews) are P1, tracked in #20.
+
+   Full behaviour and limits: `.github/hooks/README.md`.
+
+   Copilot CLI's `--deny-tool` flag can't do this job: shell rules match a command plus only its first
+   subcommand, and only for tools the CLI recognizes, so `shell(az group delete)` never matches, and
+   `shell(terraform destroy)` did not stop `terraform destroy -help` in a test on Copilot CLI 1.0.126.
+
+   Nobody signs in to Azure on the machine that runs the squad (the sign-in is shared by every terminal,
+   including the squad's) until the product owner has completed the M0-02 live check in `.github/hooks/README.md`
+   (KICKOFF_PROMPT.md §1, step 5). The check runs before #57 merges, from that PR's worktree. It passes only on
+   the hook's own denial text ("Blocked …"), never on a refusal in the model's own words, and it covers shell
+   input and `run_program`. The hook is build-time tooling and is removed from the participant edition (§10).
+
+   **Permission mode.** `--yolo` (bypass permissions) is allowed only **before** the first Azure sign-in
+   (`az login`, `azd auth login`) on the machine. Once signed in, every session, whether new or resumed and in any
+   terminal, runs in **manual** permission mode only, never `--yolo` or allow-all and never assisted, and a human
+   explicitly approves every change-capable shell or MCP call. The hook doesn't see MCP calls, scripts, encoded
+   commands or file edits, so with prompts bypassed nothing else would stand between an agent and Azure. Assisted
+   mode is excluded because its model automatically approves eligible shell, file and URL requests that it judges
+   safe, so it can't give that fresh human approval
+   ([GitHub Docs](https://docs.github.com/en/copilot/concepts/customizations/allowing-safe-commands)). A resumed
+   session keeps its saved permission mode, so before the first sign-in every session that may be resumed later
+   is switched with `/permissions manual` and checked with `/permissions show`; a session that ran with `--yolo`
+   or allow-all and wasn't switched is never resumed after sign-in (start a fresh session instead). Manual
+   permission mode remains the primary control. As a second layer, the organization-managed Copilot setting
+   `permissions.disableBypassPermissionsMode = "disable"` is preferred on machines used with Azure; it blocks
+   `--yolo`, `--allow-all` and `/allow-all`
+   ([GitHub Docs](https://docs.github.com/en/copilot/reference/enterprise-administrators/enterprise-managed-settings#permissions)).
+   A value in the user's own `settings.json`, which the user can change, is accepted only as a product-owner
+   decision for that environment, recorded in `.squad/decisions.md` before sign-in. Either way, support for the
+   setting in Copilot CLI 1.0.125 isn't version-verified, so a live check before the first sign-in is the gate
+   (KICKOFF_PROMPT.md §1, step 5): if the check fails, nobody signs in to Azure on that machine. M2-17 (#61), the
+   deny for destructive Azure MCP tool calls, must be done before the first `terraform apply` (#52).
 10. **Docs before code.** Verify every SDK call, binding setting, Terraform resource, API version and runtime
     version with the Microsoft Learn MCP server or the Terraform registry before using it, and put the source
     URL in the PR. Anything verified more than 30 days before release is re-verified in M8.
-11. **Pinned, recorded versions.** `docs/versions.md` records, with the date verified: Copilot CLI, Squad, the
-    Azure Skills plugin (and the `azure-cloud-migrate` and `azure-prepare` versions from their `SKILL.md`
-    metadata), Azure CLI, Azure Developer CLI, Azure Functions Core Tools, Terraform and providers, Node.js,
-    Java, Maven, the Functions extension bundle and every SDK. Lockfiles are committed.
+11. **Pinned, recorded versions.** `docs/versions.md` records the participant toolchain, with the date verified:
+    Copilot CLI, the Azure Skills plugin (and the `azure-cloud-migrate` and `azure-prepare` versions from their
+    `SKILL.md` metadata), Azure CLI, Azure Developer CLI, Azure Functions Core Tools, Terraform and providers,
+    Node.js, Java, Maven, the Functions extension bundle and every SDK. Build-time tools used only to build the
+    lab (Squad and anything like it) are recorded the same way in `docs/build/versions-build.md`, which the
+    participant edition excludes (N-10). Lockfiles are committed.
 12. **Restricted package feeds are first-class.** Nothing hard-codes a public registry. Ship `.npmrc.example`
     and `maven-settings.example.xml`. Lab tooling (`labcheck`, the data generator, the inventory tool) uses
     Node.js built-ins only — no third-party packages.
@@ -136,13 +209,14 @@ with Terraform and GitHub Actions, with a central platform team that owns the Az
 ```text
 lambda-to-functions-migration/
 ├── README.md                          # what this is, who it is for, quick starts (participant, facilitator)
+├── LICENSE                            # MIT (L-10)
 ├── SQUAD_BOOTSTRAP.md                 # this file (build time; excluded from the participant edition)
 ├── KICKOFF_PROMPT.md                  # squad prompts (build time; excluded from the participant edition)
 ├── aws/                               # the source estate — frozen after M1 (tag aws-source-v1)
 │   ├── template.yaml                  # AWS SAM: six functions, buckets, queues, topic, tables, secret, schedule
 │   ├── functions/<function-name>/     # one folder per Lambda (see §4.2)
 │   ├── events/                        # sample events per function
-│   ├── terraform/                     # optional equivalent definition (P1; see L-09)
+│   ├── terraform/                     # equivalent definition (P1, built in M1; never deployed; L-09)
 │   └── README.md                      # estate map (Mermaid), how to run the tests offline
 ├── data/                              # deterministic synthetic batch files + generator (Node.js built-ins)
 ├── tests/
@@ -152,10 +226,14 @@ lambda-to-functions-migration/
 ├── docs/
 │   ├── lab/                           # participant modules 0–8, prompt cookbook (CLI + VS Code), KQL pack
 │   ├── decisions/cards/               # D1–D12 decision cards
-│   ├── decisions/adr-template.md
-│   ├── facilitator/                   # guide, environment runbook, troubleshooting, cost, dry-run log, skill-gap log
+│   ├── decisions/adr-template.md      # participants write their ADRs next to it (§7)
+│   ├── facilitator/                   # guide, environment runbook, troubleshooting, cost, dry-run log,
+│   │                                  #   skill-gap log, reference inventory (N-02)
 │   ├── architecture/                  # AWS current state, Azure target, RBAC matrix, network diagram (Mermaid)
-│   ├── versions.md
+│   ├── architecture/adr/              # maintainer ADRs, NNNN-<slug>.md (N-02; not the participants' ADRs)
+│   ├── build/                         # build-time notes, e.g. versions-build.md (N-10; excluded from the
+│   │                                  #   participant edition)
+│   ├── versions.md                    # participant toolchain only (guardrail 11)
 │   └── customize.md                   # how an organization adapts the lab
 ├── infra/landing-zone/                # Terraform: facilitator-run private sandbox landing zone (§6)
 ├── tools/
@@ -169,6 +247,8 @@ lambda-to-functions-migration/
 │   ├── skills/functions-migration-standards/   # SKILL.md + references/
 │   ├── prompts/                       # reusable prompt files (VS Code)
 │   ├── ISSUE_TEMPLATE/lambda-migration.yml
+│   ├── hooks/                         # destructive-command guard for squad sessions (guardrail 9; build time;
+│   │                                  #   excluded from the participant edition)
 │   └── workflows/                     # CI for this repo (the reference deploy workflow lives on `solution`)
 ├── .devcontainer/devcontainer.json
 ├── .mcp.json                          # shared MCP servers (§14)
@@ -369,23 +449,38 @@ flowchart LR
 ### 5.3 Identity (D7)
 
 - One user-assigned managed identity per function app, created before the app, so role assignments exist before
-  the first deployment and survive app re-creation.
+  the first deployment and survive app re-creation. In the sandbox the landing zone creates them (§6) so that it
+  can pre-assign the roles on shared entities.
 - `AzureWebJobsStorage` and the Flex deployment storage use the app's identity; both storage accounts have shared
   key access disabled.
 - Every trigger and binding connection is identity-based (`<CONNECTION>__fullyQualifiedNamespace` for Service
   Bus, `<CONNECTION>__accountEndpoint` for Cosmos DB, `<CONNECTION>__blobServiceUri` for Blob), with
   `__credential = managedidentity` and `__clientId = <identity client ID>`.
 - SDK clients receive the client ID explicitly (`AZURE_CLIENT_ID` app setting → managed identity credential).
-  Never rely on a system-assigned identity or on credential-chain guessing.
+  Never rely on a system-assigned identity or on credential-chain guessing for a function app. The Event Grid
+  system topic (below) is the one documented exception.
 - Data-plane roles at the narrowest scope: Service Bus Data Receiver / Sender on the specific queue, topic or
-  subscription; Storage Blob Data Reader / Contributor on the specific container; Cosmos DB built-in data roles
-  through Cosmos DB's own RBAC, scoped to the database; Key Vault Secrets User on the vault or secret;
+  subscription; Storage Blob Data Reader / Contributor on the specific container; Storage Blob Data Owner on the
+  app's host storage account (Learn's minimum for the `AzureWebJobsStorage` identity connection), plus Storage
+  Table Data Contributor on the same account so the host can persist its diagnostic events
+  ([Learn](https://learn.microsoft.com/azure/azure-functions/manage-connections?pivots=functions-auth-identity&tabs=host#define-connections));
+  Cosmos DB's own data-plane roles (Cosmos DB Built-in Data Reader / Data Contributor, which are Cosmos DB SQL
+  role definitions, not Azure RBAC roles) scoped to the database; Key Vault Secrets User on the vault or secret;
   Monitoring Metrics Publisher on Application Insights for Entra-authenticated telemetry. Verify exact role
   names on Learn.
-- The Event Grid system topic delivers with its own managed identity (Service Bus Data Sender on `intake`).
+- The Event Grid system topic delivers to Service Bus with its own **system-assigned** managed identity, which
+  needs Azure Service Bus Data Sender on the participant's `intake` queue. The namespace has firewall and virtual
+  network rules, and Learn states that with those rules Event Grid can deliver only with the system-assigned
+  identity (and only with **Allow trusted Microsoft services to bypass this firewall** enabled); a user-assigned
+  identity can't be used, whether that setting is enabled or not
+  ([Learn](https://learn.microsoft.com/azure/event-grid/deliver-events-using-managed-identity#firewall-and-virtual-network-rules)).
+  The principal exists only after the topic is created, so this is a **staged role assignment owned by the
+  platform** (§6), not one of the pre-assigned roles of the user-assigned app identities.
 - A separate deployment identity with a GitHub OIDC federated credential scoped to the deploy environment; it can
   deploy the three apps and nothing else.
-- People have no standing data-plane access; participants get time-boxed read roles in the sandbox for debugging.
+- People have no standing data-plane access. Participant troubleshooting and read access (for example peeking a
+  dead-letter queue, or reading Cosmos DB data with local auth disabled) is a separate, time-boxed grant that the
+  facilitator controls (§6); participants can't grant it to themselves.
 - The Entra tenant, not the subscription, is the identity boundary: a cross-subscription role assignment is
   created at the target scope by whoever owns that scope.
 - Every app ships `role-requests.yaml` (principal, role, scope, justification): the production pattern when
@@ -398,8 +493,17 @@ flowchart LR
   traffic routed through the VNet.
 - Storage (each sub-resource the Functions host needs — verify), Service Bus Premium, Cosmos DB and Key Vault:
   private endpoints, public network access disabled, private DNS zones linked to the VNet.
-- Event Grid push delivery cannot reach a private endpoint, so blob events go Event Grid → Service Bus with
-  managed-identity delivery through the trusted-services exception (D5).
+- Order for function-app storage: create the account with public network access Disabled in the initial request,
+  and have its blob and other host sub-resource private endpoints, private DNS, role assignments and the app's VNet
+  integration ready before the app starts or is deployed
+  ([Learn](https://learn.microsoft.com/azure/azure-functions/configure-networking-how-to#restrict-your-storage-account-to-a-virtual-network)).
+- Event Grid push delivery cannot reach a private endpoint, so blob events go Event Grid → Service Bus, delivered
+  by the system topic's system-assigned identity (D5). Service Bus public network access is Disabled;
+  trusted-services bypass is enabled solely for Event Grid managed-identity delivery; all participant and app
+  access uses private endpoints. The Event Grid leg stays on the Microsoft backbone but doesn't traverse the
+  private endpoint. The bypass setting is namespace-wide, so no other trusted Microsoft service is given a Service
+  Bus data role
+  ([Learn](https://learn.microsoft.com/azure/service-bus-messaging/private-link-service#trusted-microsoft-services)).
 - A NAT gateway on the integration subnets gives a stable egress IP; the partner simulator allow-lists it.
 - Application Insights: local auth disabled, Entra-authenticated ingestion. Azure Monitor Private Link Scope is
   documented as an option, together with its DNS blast radius.
@@ -438,28 +542,127 @@ team.
 jumpbox, `AzureBastionSubnet` and an optional self-hosted runner; private DNS zones for every private endpoint
 type used; NAT gateway with a public IP; Log Analytics workspace; Service Bus Premium namespace; Cosmos DB for
 NoSQL account (local auth disabled, public access disabled); Azure Bastion and a Linux jumpbox with the lab
-toolchain installed from configurable feeds; the **partner simulator** (public HTTPS, allow-listed to the NAT
-egress IP, API-key protected, records notifications and exposes a query endpoint for the e2e test); optional
-policy assignments (`policy_mode = audit | deny`) that mimic enterprise guardrails (no public network access, no
-shared key, local auth disabled).
+toolchain installed from configurable feeds; the **partner simulator** (hosted on Azure Container Apps or Azure
+App Service in the VNet, not on Azure Functions, so no Functions code appears on `main`, guardrail 6 and N-05;
+public HTTPS, allow-listed to the NAT egress IP, API-key protected, records notifications and exposes a query
+endpoint for the e2e test); policy assignments that mimic enterprise guardrails (no public network access, no
+shared key, local auth disabled): the three mandatory policies on participant resource groups (two for storage,
+one for Key Vault) are always `deny` (below), and the rest follow `policy_mode = audit | deny`.
 
 **Per participant** (from a `participants` list): resource group `rg-bx-<alias>`; integration subnet(s);
-Service Bus entities prefixed with the alias (queues `intake`, `validate`, `notify`; topic `batch-status` with
-subscriptions `release` and `audit`); Cosmos DB database `<alias>` with `batches`, `records` and a pre-created
-`leases` container (partition key `/id`); Contributor on their own resource group; **constrained
-role-assignment rights** (RBAC Administrator with a condition that limits assignable roles to the data-plane
-roles in §5.3) at their own entity scopes, plus permission to create Cosmos DB SQL role assignments. That
-permission is granted at the account, so a lab convention and a `labcheck` check keep each participant's
-assignments scoped to their own database; document this trust boundary in the runbook.
+Service Bus entities in the shared namespace, prefixed with the alias (queues `intake`, `validate`, `notify`;
+topic `batch-status` with subscriptions `release` and `audit`); Cosmos DB database `<alias>` in the shared
+account, with `batches`, `records` and a pre-created `leases` container (partition key `/id`); three user-assigned
+managed identities in `rg-bx-<alias>` (names per the naming ADR), one per function app (`func-bx-java`,
+`func-bx-node`, `func-bx-notify`, §5.2). The Event Grid system topic isn't one of them: the app layer creates it,
+and it delivers with its own system-assigned identity (§5.3, and the staged assignment below).
+
+**Roles on the shared entities.** Participants have no role-assignment rights in `rg-bx-shared`, so the
+landing zone assigns each participant's data-plane roles on that participant's own entities, using the
+three identities above as principals:
+
+| Identity | Azure Service Bus roles (Azure RBAC, at queue, topic or subscription scope) | Cosmos DB role (Cosmos DB data-plane RBAC, database `<alias>`) |
+|---|---|---|
+| `func-bx-java` | Data Receiver on `intake`; Data Sender on `validate` and `notify` | Cosmos DB Built-in Data Contributor |
+| `func-bx-node` | Data Receiver on `validate` and on subscription `release`; Data Sender on topic `batch-status` and on `notify` | Cosmos DB Built-in Data Contributor |
+| `func-bx-notify` | Data Receiver on `notify` | Cosmos DB Built-in Data Contributor |
+
+(Role names are the Learn names, Azure Service Bus Data Sender and Azure Service Bus Data Receiver. The Cosmos DB
+role is a Cosmos DB SQL role definition assigned through Cosmos DB's own role-assignment API, a separate system
+from Azure RBAC; the identities get no Azure RBAC role on the account.) Because these are exactly the grants a
+platform team makes for an application team in production, Module 5 treats them as the `role-requests.yaml`
+pattern (§5.3): the landing zone plays the platform team. The identities live in the participant's resource
+group, so a participant can delete one, which breaks only that participant's own sandbox; re-applying the landing
+zone restores the identity, its roles and the principal IDs in the condition below.
+
+**Staged role assignment for Event Grid delivery (platform-owned).** The system topic delivers with its own
+system-assigned identity (§5.3), whose principal exists only after the app layer has created the topic, so the
+landing zone can't pre-assign its role. A second, platform-run stage of the landing zone (run by the facilitator
+under guardrail 9, after the topic exists) takes each participant's topic principal ID as an input and assigns
+Azure Service Bus Data Sender on that participant's `intake` queue, and nothing else. Events aren't delivered
+until it has run, and it runs again if the participant re-creates the topic, because the principal changes.
+Participants can't make this assignment themselves (the condition below). The environment runbook covers the run
+order. Work item M2-18 (#63) tracks this stage.
+
+**Participant rights in `rg-bx-<alias>` only:** Contributor (acceptable only together with the three mandatory
+Deny policies below), plus Role Based Access Control Administrator
+(`f58310d9-a9f6-439a-9e8d-f62e7b41a168`) with an ABAC condition on both `Microsoft.Authorization/roleAssignments/write`
+and `Microsoft.Authorization/roleAssignments/delete`
+([Learn: delegate role assignment management with conditions](https://learn.microsoft.com/azure/role-based-access-control/delegate-role-assignments-portal),
+[examples](https://learn.microsoft.com/azure/role-based-access-control/delegate-role-assignments-examples#example-constrain-roles-and-specific-groups)).
+An assignment is allowed, or a removal is allowed, only when **both** hold: the role definition is one of the
+six below, and the principal is one of the participant's three function-app identity principal IDs. The condition
+tests `@Request[...]` for the write and `@Resource[...]` for the delete, with `ForAnyOfAnyValues:GuidEquals` on
+`RoleDefinitionId` (exactly the six role definition IDs in the table) and on `PrincipalId`, as in Learn's example.
+The landing zone builds it from the identities' principal IDs.
+
+| Allowed role (built-in) | Role definition ID | Use |
+|---|---|---|
+| Storage Blob Data Owner | `b7e6dc6d-f1e8-4753-8033-0f276bb0955b` | App identity on its host storage account (`AzureWebJobsStorage`) |
+| Storage Table Data Contributor | `0a9a7e1f-b9d0-4cc4-a60d-0319b160aaa3` | App identity on its host storage account (Functions host diagnostic events) |
+| Storage Blob Data Contributor | `ba92f5b4-2d11-453d-a403-e96b0029c9fe` | App identity on its containers and the deployment storage |
+| Storage Blob Data Reader | `2a2b9908-6ea1-4ae2-8e65-a410df84e7d1` | App identity on containers it only reads |
+| Key Vault Secrets User | `4633458b-17de-408a-b874-0445c86b69e6` | App identity on the vault or secret |
+| Monitoring Metrics Publisher | `3913510d-42f4-4e42-8a64-420c390055eb` | App identity on Application Insights |
+
+No other role is assignable (no Owner, User Access Administrator, Contributor or Service Bus role), and no other
+principal can receive these six: not the participant, another participant, a group or any other service
+principal. Participants make those assignments themselves for their apps, for example the app layer's storage and
+Key Vault roles. Only if the tenant blocks conditional role delegation does the fallback apply: the landing zone
+pre-assigns those resource-group roles in Terraform as well. That fallback is separate from the shared-entity
+roles above, which the landing zone always pre-assigns.
+
+**Mandatory Deny policies on participant resource groups.** The landing zone assigns three built-in Azure Policy
+definitions to every `rg-bx-<alias>` with the **Deny** effect, whatever `policy_mode` says
+([Learn: built-in policy definitions for Storage](https://learn.microsoft.com/azure/storage/common/policy-reference),
+[for Key Vault](https://learn.microsoft.com/azure/key-vault/policy-reference)):
+
+| Built-in policy definition | Definition ID | Denies |
+|---|---|---|
+| Storage accounts should prevent shared key access | `8c6a50c6-9ffd-4ae7-986f-5fa6111f9a54` | A storage account created or updated with Shared Key access allowed |
+| Storage accounts should disable public network access | `b2982f36-99f2-4db5-8eff-283140c09693` | A storage account created or updated with public network access not Disabled |
+| Azure Key Vault should use RBAC permission model | `12d4fa5e-1f9f-4c21-97a9-b99b3c6611b5` | A key vault created or updated to use vault access policies instead of the Azure RBAC permission model |
+
+The storage policies are needed because Contributor includes `Microsoft.Storage/storageAccounts/listkeys/action`
+and can change `allowSharedKeyAccess`, so without a Deny a participant could re-enable Shared Key, read a key and
+reach storage data without any of the six roles above
+([Learn](https://learn.microsoft.com/azure/storage/common/authorization-resource-provider),
+[Learn](https://learn.microsoft.com/azure/storage/common/shared-key-authorization-prevent)). The Key Vault policy
+is needed because Contributor holds `Microsoft.KeyVault/vaults/write`, which can flip `enableRbacAuthorization` and
+put the vault on access policies, outside the six-role allowlist
+([Learn](https://learn.microsoft.com/azure/key-vault/general/rbac-guide#enable-azure-rbac-permissions-on-key-vault)).
+Policy assignments and policy exemptions belong to the platform team: participants can't create exemptions or
+change or remove the assignments (Contributor excludes `Microsoft.Authorization/*/Write` and
+`Microsoft.Authorization/*/Delete`, and the RBAC Administrator grant covers role assignments only).
+
+**Participant troubleshooting and read access (§5.3) is a separate grant**, not part of the participant's
+role-assignment rights, and participants can't give it to themselves. The facilitator makes it, time-boxed, for
+the session that needs it: for example Azure Service Bus Data Receiver on the participant's own entities (to peek
+a dead-letter queue), Cosmos DB Built-in Data Reader on the participant's database and Storage Blob Data Reader on
+the participant's containers. The Platform Engineer proposes the expiry mechanism in M2 and the Security &
+Identity Reviewer approves it.
+
+**Terraform state (N-04).** An `azurerm` backend in a separate bootstrap storage account that the landing-zone
+Terraform doesn't manage: `use_azuread_auth = true`, shared key access disabled, versioning and soft delete on, and a
+`CanNotDelete` lock. Storage Blob Data Contributor for the product owner and the deploy identity. The product
+owner creates it once with a bootstrap script under guardrail 9. Local state is the documented fallback only.
 
 **Outputs** (stable names, consumed by the docs, `labcheck` and the reference): VNet and subnet IDs, DNS zone
 IDs, Service Bus namespace ID and FQDN, Cosmos DB account ID and endpoint, Log Analytics workspace ID, NAT
-egress IP, partner simulator URL, jumpbox access instructions.
+egress IP, partner simulator URL, jumpbox access instructions; per participant, the resource group name and the
+resource ID, client ID and principal ID of each of the three app identities (the app layer attaches the identities
+and sets the client-ID settings from them, §5.3; the principal IDs feed the role-assignment condition above).
 
 **Done when:** `fmt`, `validate`, `tflint` and `checkov` are clean (or suppressions are justified); plan and
-apply succeed in the sandbox under guardrail 9 with two test participants; the Security & Identity Reviewer
-approves; `infra/landing-zone/README.md` covers prerequisites, quotas (including the Flex Consumption regional
-memory quota for the cohort size), cost drivers, onboarding a participant and human-only teardown.
+apply succeed in the sandbox under guardrail 9 with two test participants, and M2-17 (#61, the deny for
+destructive Azure MCP tool calls) is done before that first apply; the staged Event Grid role assignment (M2-18,
+#63) works for both test participants and a participant can't assign any role outside the allowed list or to any
+other principal; a participant can't create or update a storage account in `rg-bx-<alias>` with Shared Key access
+or public network access enabled, can't create or update a key vault there that uses access policies instead of
+RBAC, and can't remove those policy assignments or exempt resources from them; the Security & Identity Reviewer
+approves; `infra/landing-zone/README.md` covers prerequisites, quotas
+(including the Flex Consumption regional memory quota for the cohort size, computed per scale group, summed over
+the apps, as in L-08), cost drivers, onboarding a participant and human-only teardown.
 
 ---
 
@@ -467,7 +670,7 @@ memory quota for the cohort size), cost drivers, onboarding a participant and hu
 
 | Card | Question | Reference starting position | Module |
 |---|---|---|---|
-| D1 Hosting | Which plan and instance settings? | Flex Consumption; 2,048 MB instances; no always-ready instances in the lab; a maximum instance count per app to protect downstream services (no per-function reserved concurrency) | 3 |
+| D1 Hosting | Which plan and instance settings? | Flex Consumption; 2,048 MB instances; no always-ready instances in the lab; a maximum instance count to protect downstream services (5 per scale group in the lab, L-08; no per-function reserved concurrency) | 3 |
 | D2 Grouping | How do functions map to apps? | One app per workflow per language; split out a function whose scale limit, identity or secret boundary, or egress differs (`func-bx-notify`) | 3 |
 | D3 Queues | SQS → Storage queues or Service Bus? | Service Bus Premium (private endpoints, dead-lettering, sessions, duplicate detection); per-message settlement replaces the partial batch response | 3 |
 | D4 Pub/sub | SNS → Event Grid or Service Bus topics? | Service Bus topic with filtered subscriptions; subscriptions replace the SNS → SQS fan-out queues | 3 |
@@ -560,32 +763,37 @@ Order: **M0 → (M1 ∥ M2) → M3 → (M4 ∥ M5 draft) → (M6 ∥ M7) → M8*
 
 | # | Milestone | Owners | Done when |
 |---|---|---|---|
-| M0 | Scaffold, standards and CI | Lead, Tester, Platform Engineer | Layout per §3; README skeleton; CI green (Node.js and Java test stubs, markdown lint, link check, `check-agnostic`, Terraform fmt/validate); `.gitignore`, `.gitattributes` and `.editorconfig` (LF line endings; CRLF only for `*.cmd` and `*.bat`), `.npmrc.example`, `maven-settings.example.xml`; devcontainer builds; `docs/versions.md` populated; data generator deterministic (same seed → same hash); naming ADR (Azure abbreviations, prefixes) |
-| M1 | AWS source estate | AWS Source Builder | Six functions per §4.2 with every hazard in §4.4; SAM template passes `sam validate --lint` (or `cfn-lint`); every scenario's characterization tests pass offline; golden files committed with their schema; `aws/README.md` with the diagram; reference inventory scored with the rubric; Lead approves realism; product owner approves → tag `aws-source-v1` |
+| M0 | Scaffold, standards and CI | Lead, Tester, Platform Engineer, AWS Source Builder (`data/` and the test stubs, N-03) | Layout per §3; README skeleton; destructive-command hook in `.github/hooks/` with tests, checked by the product owner in a live session (guardrail 9); CI green (Node.js and Java test stubs, markdown lint, link check, `check-agnostic`, Terraform fmt/validate); `.gitignore`, `.gitattributes` and `.editorconfig` (LF line endings; CRLF only for `*.cmd` and `*.bat`), `.npmrc.example`, `maven-settings.example.xml`; devcontainer builds; `docs/versions.md` populated; data generator deterministic (same seed → same hash); naming ADR (Azure abbreviations, prefixes) in `docs/architecture/adr/` |
+| M1 | AWS source estate | AWS Source Builder | Six functions per §4.2 with every hazard in §4.4; SAM template passes `sam validate --lint` (or `cfn-lint`); `aws/terraform/` passes `terraform validate` (L-09); every scenario's characterization tests pass offline; golden files committed with their schema; `aws/README.md` with the diagram; reference inventory (`docs/facilitator/reference-inventory.md`, N-02) scored with the rubric; Lead approves realism; product owner approves → tag `aws-source-v1` |
 | M2 | Sandbox landing zone | Platform Engineer, Security & Identity Reviewer | §6 "Done when" |
-| M3 | Skill dry-run and gap analysis | Product owner (drives), Functions Migration Engineer (analyses) | Participant path run twice from clean clones of `main` built as a participant edition (below), in a separate, non-Squad Copilot session with the pinned plugin — whole-repo and per-function workspace variants, Copilot CLI and VS Code; artifacts on `dry-run/<date>`; `docs/facilitator/skill-dry-run.md` (steps, prompts, timings, run-to-run variance); `skill-gap-log.md` confirms or refutes every hypothesis in §13 with evidence; L-01 to L-04 and L-09 decided; resulting lab changes logged as ADRs |
+| M3 | Skill dry-run and gap analysis | Product owner (drives), Functions Migration Engineer (analyses) | Participant path run twice from clean clones of `main` built as a participant edition (below), in a separate, non-Squad Copilot session — whole-repo and per-function workspace variants, in Copilot CLI with the pinned Azure Skills plugin v1.2.149 and in VS Code with the GitHub Copilot for Azure extension (1.0.256), which supplies the Azure skills there and isn't the pinned plugin (Q5); the dry-run records the extension version and each client's skill output, and differences go to `docs/facilitator/skill-gap-log.md` as M3 findings, not blockers; artifacts on `dry-run/<date>`; `docs/facilitator/skill-dry-run.md` (steps, prompts, timings, run-to-run variance); `skill-gap-log.md` confirms or refutes every hypothesis in §13 with evidence; L-01 to L-03 decided and L-04 and L-09 confirmed (§12); resulting lab changes logged as maintainer ADRs in `docs/architecture/adr/` |
 | M4 | Reference solution and checkpoints | Functions Migration Engineer, Platform Engineer | `solution` branch: all six functions migrated (Node.js 24 v4 model; Java per D10), app-layer Terraform consuming the landing-zone outputs, OIDC deploy workflow on an in-network runner, `role-requests.yaml` per app, RBAC matrix; parity tests green; deployed to the sandbox; e2e smoke test passes; `labcheck verify 4`, `5` and `6` pass on it; checkpoint branches cut from real skill runs plus documented fixes; Security & Identity Reviewer approves |
 | M5 | Decision cards and ADR kit | Lab Author, Lead | D1–D12 per the §7 template with verified links and dates; "skill default" sections grounded in M3 evidence; starting positions match `solution`; ADR template; Lead and Security & Identity Reviewer approve; product owner approves the starting positions |
-| M6 | Lab guide and facilitator kit | Lab Author | Modules 0–8 per §8; prompt cookbook; KQL pack; facilitator guide (agenda, talk track, timings, demo fallbacks); environment runbook (landing zone, onboarding, quotas, cost, teardown, and an organization-readiness checklist: Copilot CLI policy, plugins and marketplaces, MCP allowlist, cloud agent, models, package-registry access); troubleshooting with at least 15 failure modes (symptom → cause → fix); `docs/customize.md` |
+| M6 | Lab guide and facilitator kit | Lab Author | Modules 0–8 per §8; prompt cookbook; KQL pack; facilitator guide (agenda, talk track, timings, demo fallbacks); environment runbook (landing zone, onboarding, quotas, cost, teardown, and an organization-readiness checklist: Copilot CLI policy, plugins and marketplaces, MCP allowlist, cloud agent, models, package-registry access); troubleshooting with at least 15 failure modes (symptom → cause → fix), including a mandatory Deny policy (§6) rejecting skill-generated storage or Key Vault IaC (H13); `docs/customize.md` |
 | M7 | Participant Copilot assets and scale kit | Lab Author, Functions Migration Engineer, Tester | §9 complete; coach agent exercised on Modules 1–6 in both clients; a before/after diff proves the standards skill changes the skill's output; `labcheck status`, `next` and `verify` (+ `decide`, P1); inventory tool and 60-function sample estate; issue form exercised with Copilot cloud agent on one simple function (PR with green parity tests) |
 | M8 | Walk-through, pilot readiness and release | Tester (walks), everyone (fixes) | Tester completes the lab as a participant from a fresh clone of the participant edition (below), using only the docs (full run in Copilot CLI; Modules 2–4 in VS Code); each module within ±20% of its time box, or the plan is updated; every documented prompt executed with the pinned versions; all `labcheck` gates pass; links re-verified; participant edition passes its release check (below) and is published; release notes; tag `v1.0.0` |
 
 Every PR includes: a summary, the sources verified (links), test results, screenshots or recordings for lab-doc
 changes, security notes and decision-log updates.
 
-**Participant edition.** What participants receive (a template repository, L-10). A script,
-`scripts/build-participant-edition`, builds it from this repo and must be ready before M3, because the M3 dry-run
-and the M8 walk-through use its output; a human publishes it.
+**Participant edition.** What participants receive. It ships as a GitHub template repository under the MIT
+license (L-10). A script, `scripts/build-participant-edition`, builds it from this repo and must be ready before
+M3, because the M3 dry-run and the M8 walk-through use its output; a human publishes it.
 
 - **Fresh history:** a new repository whose commits the script creates, so nothing in this repo's history is
   reachable from it.
 - **Refs:** only `main`, `solution`, `checkpoint/module-2` … `checkpoint/module-5` and release tags. No
   `squad-state`, `squad/*` or `dry-run/*` branches and no git notes (`refs/notes/*`).
-- **Removed from every branch:** `SQUAD_BOOTSTRAP.md`, `KICKOFF_PROMPT.md` and everything Squad added: `.squad/`,
-  `.github/agents/squad.agent.md`, Squad's skills (under `.github/skills/` or `.copilot/skills/`; the lab's only
-  skill is `.github/skills/functions-migration-standards/`), the `squad_state` entry in `.mcp.json`, Squad's
-  `chat.newSession.defaultMode` setting in `.vscode/settings.json` and Squad's lines in `.gitignore` and
-  `.gitattributes` (the line-ending rules stay).
+- **Removed from every branch:** `SQUAD_BOOTSTRAP.md`, `KICKOFF_PROMPT.md`, the destructive-command hook
+  (`.github/hooks/`), `.copilot/`, `docs/build/` and everything Squad added: `.squad/`,
+  `.github/agents/squad.agent.md`, Squad's workflows (`.github/workflows/squad-*.yml` and
+  `sync-squad-labels.yml`), Squad's skills (under `.github/skills/` or `.copilot/skills/`; the lab's only skill is
+  `.github/skills/functions-migration-standards/`), the `squad_state` entry in `.mcp.json`, Squad's
+  `chat.newSession.defaultMode` setting in `.vscode/settings.json` (delete the file if nothing else remains) and
+  Squad's lines in `.gitignore` and `.gitattributes` (the line-ending rules stay). CI in the participant edition
+  must pass without the hook and without the `LAB_DENYLIST` secret.
+- **Participant-facing files never mention Squad** (N-10). Anything only maintainers need goes in a removed path,
+  such as `docs/build/`.
 - **Release check:** `git ls-remote` on the new repository lists only those refs; on every published branch
   `<b>`, `git ls-tree -r --name-only <b> | grep -i squad` and `git grep -il squad <b>` print nothing and
   `scripts/check-agnostic` passes.
@@ -598,33 +806,54 @@ and the M8 walk-through use its output; a human publishes it.
 
 | Role | Owns | Required reviewer for | Model (Copilot CLI) |
 |---|---|---|---|
-| Lead / Migration Architect | Decomposition, architecture, cross-cutting standards, decision-card starting positions (with the product owner), final technical review | Every PR | Claude Opus 5.5 |
-| AWS Source Builder | `aws/`, `data/`, `tests/scenarios.md`, `tests/golden/`, `samples/estate-60/` | — | Claude Sonnet 5.5 |
-| Functions Migration Engineer | M3 analysis, `solution` code, checkpoints, Azure-side parity tests, standards skill content | Source-estate realism (M1) | Claude Sonnet 5.5 |
-| Platform Engineer | `infra/`, app-layer Terraform, GitHub Actions, runner and jumpbox, RBAC delegation | — | Claude Sonnet 5.5 |
+| Lead / Migration Architect | Decomposition, architecture, cross-cutting standards, maintainer ADRs (`docs/architecture/adr/`), decision-card starting positions (with the product owner), final technical review | Every PR (the Lead's own PRs: see §11.2) | Claude Opus 5.5 |
+| AWS Source Builder | `aws/` (including `aws/terraform/`), `data/`, `tests/scenarios.md`, `tests/golden/`, `samples/estate-60/`, the M0 test stubs | — | Claude Sonnet 5.5 |
+| Functions Migration Engineer | M3 analysis (`skill-dry-run.md`, `skill-gap-log.md`), `solution` code, checkpoints, Azure-side parity tests, standards skill content | Source-estate realism (M1) | Claude Sonnet 5.5 |
+| Platform Engineer | `infra/`, app-layer Terraform, GitHub Actions workflow YAML, runner and jumpbox, RBAC delegation | — | Claude Sonnet 5.5 |
 | Security & Identity Reviewer | Guardrails 1–3, 7–9 and 15; RBAC matrix; network posture | Identity, RBAC, network, secrets and `infra/` changes; every plan before apply | GPT-5.6 Sol (a different model family from the Lead, for a real second opinion) |
 | Lab Author | `docs/lab/`, `docs/facilitator/`, decision cards (with the Lead), coach agent, prompt files, `docs/customize.md` | Docs | Claude Opus 5.5 |
-| Tester / Lab Validator | `tools/labcheck/`, `tools/e2e/`, parity harness, CI gates, M8 walk-through | Tests | GPT-5.3-Codex |
+| Tester / Lab Validator | `tools/labcheck/`, `tools/e2e/`, parity harness, CI gate scripts, the destructive-command hook (`.github/hooks/`), M8 walk-through | Tests; workflow YAML | GPT-5.3-Codex |
 | Scribe (built in) | Decisions and session logs | — | Claude Haiku 5.5 |
-| Ralph (built in) | Moves issues through the board | — | Squad default |
+| Ralph (built in) | Moves issues through the board | — | Claude Haiku 5.5 † |
+| Rai (built in) | Responsible-AI review; runs in the background | — (advisory only) | Claude Sonnet 5.5 † |
+| Fact Checker (built in) | Verifies factual and tool-behaviour claims; devil's-advocate review | — (advisory only) | GPT-5.6 Sol † (a different model family from the Lead) |
 | 👤 Product owner (human) | Approves work items, starting positions, merges and Azure changes; drives the M3 dry-run; the only one who runs `terraform destroy` | Final say | — |
 
-Model availability depends on the Copilot plan and organization policy; Squad falls back automatically when a
-model isn't enabled. Use only models the organization approves, and check data-retention terms (GitHub documents
-that some models are not covered by zero data retention by default). Keep the team at these seven specialists
-plus Scribe and Ralph.
+The team is the seven specialists above, Squad's four built-ins (Scribe, Ralph, Rai and Fact Checker) and the
+human product owner. Squad 2.0 scaffolds Rai and Fact Checker as always-on built-ins and the product owner chose
+to keep them (recorded deviation). Both are advisory: neither replaces a required reviewer, and neither is a merge
+gate.
+
+Models are pinned per agent in `.squad/config.json` (`agentModelOverrides`); without a pin, an agent inherits the
+session's model. † These pins are a recorded deviation approved by the product owner: Fact Checker uses a
+different family from the Lead for a real devil's-advocate review, and Rai and Ralph get cheaper models for
+rule-based and mechanical work instead of inheriting the session's model. Model availability depends on the
+Copilot plan and organization policy; Squad falls back automatically when a model isn't enabled. Use only models
+the organization approves, and check data-retention terms (GitHub documents that some models are not covered by
+zero data retention by default).
 
 ### 11.2 Routing
 
+The first matching row picks the one accountable owner; rows marked "+" apply in addition to whichever row matched
+first and add a required reviewer, not a second owner.
+
 | Pattern | Owner |
 |---|---|
-| `aws/**`, `data/**`, `tests/golden/**`, `tests/scenarios.md`, `samples/**` | AWS Source Builder |
-| `*-azure/**` (on `solution` and checkpoints), `tests/parity/**`, `.github/skills/**` | Functions Migration Engineer |
-| `infra/**`, `.github/workflows/**`, `.devcontainer/**` | Platform Engineer |
+| `docs/facilitator/skill-dry-run.md`, `docs/facilitator/skill-gap-log.md` | Functions Migration Engineer (Lab Author reviews) |
+| `.github/skills/functions-migration-standards/**` | Functions Migration Engineer |
+| `.github/skills/**` (everything else) | Lead |
+| `aws/**`, `data/**`, `tests/golden/**`, `tests/scenarios.md`, `samples/**` | AWS Source Builder (includes `aws/terraform/` and the M0 test stubs) |
+| `*-azure/**` (on `solution` and checkpoints), `tests/parity/**` | Functions Migration Engineer |
+| `infra/**`, `.github/workflows/**`, `.devcontainer/**` | Platform Engineer (the Tester reviews workflow YAML) |
 | `docs/lab/**`, `docs/facilitator/**`, `docs/decisions/**`, `docs/customize.md`, `.github/agents/migration-coach.agent.md`, `.github/prompts/**`, `.github/copilot-instructions.md` | Lab Author |
-| `tools/**`, `scripts/**` | Tester / Lab Validator |
+| `tools/**`, `scripts/**`, `.github/hooks/**`, other `tests/**` | Tester / Lab Validator |
+| `docs/architecture/adr/**` | Lead |
 | Identity, RBAC, network, secrets, `infra/**` | + Security & Identity Reviewer (required) |
-| Anything unmatched | Lead triages |
+| Anything unmatched (including this file and `KICKOFF_PROMPT.md`) | Lead triages |
+
+The Lead's own PRs are reviewed by the path's natural specialist (for example the Security & Identity Reviewer
+for guardrail text, the Platform Engineer for naming), and the product owner approves them; Fact Checker's
+review is advisory only (N-12). The routing exceptions above (N-03) are mirrored in `.squad/routing.md`.
 
 ### 11.3 How we work in Squad
 
@@ -632,29 +861,49 @@ plus Scribe and Ralph.
   acceptance criterion each one closes. After human approval, each work item becomes a GitHub issue labelled
   `squad:<member>` with a priority label and the GitHub milestone `M<n>`.
 - Branches follow `squad/<issue>-<slug>`; PRs say `Closes #<issue>`; the human merges.
-- Reviewer protocol: the Lead reviews everything; the Security & Identity Reviewer is required for identity,
-  RBAC, network, secrets and `infra/`; the Tester for test changes. A rejected author is locked out of that item
-  (Squad's default) — let it work.
+- Reviewer protocol: the Lead reviews everything (the Lead's own PRs: §11.2); the Security & Identity Reviewer
+  is required for identity, RBAC, network, secrets and `infra/`; the Tester for test changes and workflow YAML.
+  Rai and Fact Checker are advisory. A rejected author is locked out of that item (Squad's default) — let it
+  work.
+- Never run `squad copilot` in this repo. It adds the Copilot cloud agent (@copilot) to the team and writes a
+  Squad section into `.github/copilot-instructions.md`, a participant-facing file (§9). Copilot cloud agent
+  appears only where the lab teaches it (Module 7 and the scale playbook).
 - Ceremonies: a design review before M3, M4 and M6; a retrospective after M3 and M8; a decision review whenever a
   card's starting position changes.
 - Default parallelism is fine; ask for sequential work when cost matters.
 
 ---
 
-## 12. Open decisions for the Lead
+## 12. Decisions for the Lead (open and decided)
 
-| ID | Decision | Starting recommendation | Decide by |
-|---|---|---|---|
-| L-01 | Skill workspace granularity: whole repo or one function per workspace (the output folder lands at the workspace root) | Whole repo for the assessment; one prompt per function for migration — confirm in M3 | M3 |
-| L-02 | Run-to-run variance and checkpoint strategy | Freeze checkpoints from one real run; teach variance explicitly | M3 |
-| L-03 | IaC flavour offered to participants | Terraform; Bicep as an appendix only if the dry-run shows Terraform friction | M3 |
-| L-04 | Participant connectivity to private resources | Bastion + jumpbox; in-network runner for deployments; temporary IP allow-listing for demos only, off by default | M2 |
-| L-05 | Shared or per-participant data services | Shared Service Bus Premium namespace and Cosmos DB account, with per-participant entities and databases | M2 |
-| L-06 | Participant role-assignment rights | Condition-constrained RBAC Administrator at their own scopes; the production pattern is taught through `role-requests.yaml` | M2 |
-| L-07 | Sync-invoke path (needs an Entra app registration) | Default: redesign to async; HTTPS + Entra as an advanced exercise when the tenant allows app registrations | M4 |
-| L-08 | Region and quotas | A region with Flex Consumption, Service Bus Premium and Cosmos DB, and enough Flex memory quota for the cohort | M2 |
-| L-09 | AWS-side definitions | SAM primary; a Terraform equivalent only if M3 shows the skill treats Terraform-defined Lambdas differently | M3 |
-| L-10 | Distribution and license | Template repository for the participant edition; license chosen by the product owner | M8 |
+Decided rows record the product owner's choice (2026-12-13); the "Decide by" milestone then confirms it with
+evidence where noted. The others stay open.
+
+| ID | Decision | Starting recommendation | Decide by | Status |
+|---|---|---|---|---|
+| L-01 | Skill workspace granularity: whole repo or one function per workspace (the output folder lands at the workspace root) | Whole repo for the assessment; one prompt per function for migration — confirm in M3 | M3 | Open |
+| L-02 | Run-to-run variance and checkpoint strategy | Freeze checkpoints from one real run; teach variance explicitly | M3 | Open |
+| L-03 | IaC flavour offered to participants | Terraform; Bicep as an appendix only if the dry-run shows Terraform friction | M3 | Open |
+| L-04 | Participant connectivity to private resources | Bastion + jumpbox; in-network runner for deployments; temporary IP allow-listing for demos only, off by default | M2 (confirm in M3) | **Decided:** Azure Bastion plus a shared Linux jumpbox with Entra ID SSH sign-in, about one jumpbox per 10 participants; reserve a subnet for future self-hosted runners |
+| L-05 | Shared or per-participant data services | Shared Service Bus Premium namespace and Cosmos DB account, with per-participant entities and databases | M2 | **Decided:** shared Service Bus Premium namespace and shared Cosmos DB account; per-participant entities prefixed with the participant alias (§6). Because participants have no role-assignment rights in the shared resource group, the landing zone pre-assigns each participant's data-plane roles on their own entities (see L-06) |
+| L-06 | Participant role-assignment rights | Condition-constrained RBAC Administrator at their own scopes; the production pattern is taught through `role-requests.yaml` | M2 | **Decided (Q1):** Role Based Access Control Administrator on each participant's resource group **only**, with an ABAC condition on role-assignment write and delete that allows exactly six named built-in roles (§6 lists names and GUIDs) and only the participant's three function-app identity principals. Roles on shared entities are pre-assigned by the landing zone: Azure Service Bus Data Sender / Receiver on the participant's own queues, topic and subscriptions, and the Cosmos DB data-plane role on the participant's database, for the participant's three app identities (§6; exposed as landing-zone outputs). The Event Grid system topic delivers with its own system-assigned identity (the firewalled namespace rules out a user-assigned one); its Azure Service Bus Data Sender on `intake` is a staged, platform-owned assignment (§6). Participant troubleshooting and read access is a separate, time-boxed grant controlled by the facilitator. The fallback (roles pre-assigned in Terraform) applies only if the tenant blocks conditional delegation, and covers the participant-resource-group roles, not the shared-entity roles, which are always pre-assigned |
+| L-07 | Sync-invoke path (needs an Entra app registration) | Default: redesign to async; HTTPS + Entra as an advanced exercise when the tenant allows app registrations | M4 | Open |
+| L-08 | Region and quotas | A region with Flex Consumption, Service Bus Premium and Cosmos DB, and enough Flex memory quota for the cohort | M2 | **Decided:** `westus3`; Flex Consumption `maximumInstanceCount` = 5 on every app. Flex applies the maximum to on-demand instances in each per-function scale group, not to the app as a whole ([Learn](https://learn.microsoft.com/azure/azure-functions/event-driven-scaling?tabs=flex-consumption-plan#limit-scale-out)): HTTP triggers share one group, Blob (Event Grid) triggers one, Durable triggers one, and every other trigger gets its own. An app can therefore run up to 5 × its scale groups; the reference has six groups across the three apps (no HTTP, Blob or Durable triggers, so one per function). The Platform Engineer checks regional support in M2 and computes the quota check (work item M2-11) from that worst case: 5 instances per scale group × the scale groups per app, summed over the apps (6 for the reference, so 30 on-demand instances per participant) × participants, at 2,048 MB each, against the regional Flex Consumption memory quota. If it exceeds the quota, the Platform Engineer proposes a mitigation for the product owner's approval |
+| L-09 | AWS-side definitions | SAM primary; a Terraform equivalent only if M3 shows the skill treats Terraform-defined Lambdas differently | M3 (confirm) | **Decided:** SAM primary, plus an `aws/terraform/` equivalent built in M1 before the freeze (P1). Synthetic, never deployed, `terraform validate` only |
+| L-10 | Distribution and license | Template repository for the participant edition; license chosen by the product owner | M8 | **Decided:** MIT; keep the existing copyright line in `LICENSE` (allowlisted in check-agnostic). The participant edition ships as a GitHub template repository |
+
+**Product-owner decisions that change this file** (the full list is in the team's decision log):
+
+| ID | Decision | Where it applies |
+|---|---|---|
+| N-01 | Destructive-command hook: the deny set and fail-closed behaviour in guardrail 9 | Guardrail 9; §3; §10 |
+| N-02 | Maintainer ADRs go in `docs/architecture/adr/NNNN-<slug>.md` (Lead). `docs/decisions/` holds the decision cards, the ADR template and participant ADRs. The reference inventory is `docs/facilitator/reference-inventory.md` (Lab Author) | Guardrail 5; §3; §10 (M0, M1, M3) |
+| N-03 | Routing exceptions (dry-run files, `data/` and test stubs, CI gate scripts versus workflow YAML, the standards skill, `.github/hooks/**` and other `tests/**`) | §11.1; §11.2 |
+| N-04 | Terraform state: `azurerm` backend in a separate bootstrap storage account (Entra auth, shared keys off, versioning, soft delete, `CanNotDelete` lock), created once by the product owner under guardrail 9; local state only as a fallback | §6; guardrail 9 |
+| N-05 | The partner simulator runs on Azure Container Apps or App Service in the VNet, not on Azure Functions | §6; guardrail 6 |
+| N-06 | check-agnostic skips `.squad/**` and Squad's skills and templates on this repository and scans the participant edition in full; allowlist as listed in guardrail 1 | Guardrail 1 |
+| N-10 | Build-time tools (Squad and the like) are recorded in `docs/build/versions-build.md`, excluded from the participant edition; `docs/versions.md` lists only the participant toolchain; participant-facing files never mention Squad | Guardrail 11; §3; §10 |
+| N-12 | The Lead's own PRs are reviewed by the path's natural specialist plus the product owner; Fact Checker is advisory only | §11.2; §11.3 |
 
 ---
 
@@ -677,6 +926,7 @@ dry-run proves it.
 | H10 | The sync invoke becomes an unauthenticated HTTP call | D8; security review; `labcheck` check |
 | H11 | Event Grid subscription guidance is Bicep/ARM-based | Terraform equivalent in the reference; standards-skill rule |
 | H12 | A whole-repo run proposes one app that mixes Java and Node.js | D2 (one language per app) |
+| H13 | Skill-generated IaC complies with the mandatory Deny policies (no Shared Key, storage public network access Disabled, Key Vault RBAC permission model; §6). The dry run applies the generated IaC to a test participant's `rg-bx-<alias>` under guardrail 9: a clean apply confirms it; a `RequestDisallowedByPolicy` error naming one of the three assignments refutes it | Needs no change if confirmed. If refuted: a standards-skill rule, a Module 5 fix step (teach the fix, guardrail 4) and an M6 troubleshooting entry |
 
 ---
 
@@ -721,8 +971,10 @@ Rules:
 
 Region; naming prefix; address space; participant list; approved registries (npm, Maven, container images, OS
 packages); Copilot policies (CLI, plugins and marketplaces, MCP allowlist or registry, cloud agent, models);
-runner model; Entra permissions for app registrations; policy mode (`audit` or `deny`); APM export target; the
-standards skill (`ORG-CUSTOMIZE` markers); the `LAB_DENYLIST` secret; the sample estate's size and mix.
+runner model; Entra permissions for app registrations; policy mode for the optional policies (`audit` or `deny`;
+the three mandatory participant policies, for storage Shared Key, storage public network access and the Key Vault
+RBAC permission model, are always `deny`, §6); APM export target; the standards skill (`ORG-CUSTOMIZE`
+markers); the `LAB_DENYLIST` secret; the sample estate's size and mix.
 
 ---
 
