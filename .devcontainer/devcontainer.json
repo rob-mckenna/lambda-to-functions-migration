@@ -1,0 +1,28 @@
+{
+  "name": "Lambda to Azure Functions migration lab",
+  "build": {
+    "dockerfile": "Dockerfile",
+    "context": ".",
+    "args": {
+      "BASE_IMAGE": "${localEnv:LAB_BASE_IMAGE}",
+      "APT_MIRROR_URL": "${localEnv:LAB_APT_MIRROR_URL}",
+      "NODE_DIST_URL": "${localEnv:LAB_NODE_DIST_URL}",
+      "NPM_REGISTRY_URL": "${localEnv:LAB_NPM_REGISTRY_URL}",
+      "JDK_DOWNLOAD_URL": "${localEnv:LAB_JDK_DOWNLOAD_URL}",
+      "MAVEN_MIRROR_URL": "${localEnv:LAB_MAVEN_MIRROR_URL}",
+      "HASHICORP_RELEASES_URL": "${localEnv:LAB_HASHICORP_RELEASES_URL}",
+      "GITHUB_URL": "${localEnv:LAB_GITHUB_URL}",
+      "MS_PACKAGES_URL": "${localEnv:LAB_MS_PACKAGES_URL}",
+      "PIP_INDEX_URL": "${localEnv:LAB_PIP_INDEX_URL}"
+    }
+  },
+  "remoteUser": "vscode",
+  "containerEnv": {
+    "AZD_SKIP_UPDATE_CHECK": "true"
+  },
+  "remoteEnv": {
+    "NPM_TOKEN": "${localEnv:NPM_TOKEN}",
+    "MAVEN_FEED_USER": "${localEnv:MAVEN_FEED_USER}",
+    "MAVEN_FEED_TOKEN": "${localEnv:MAVEN_FEED_TOKEN}"
+  }
+}
