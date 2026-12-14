@@ -1,0 +1,5 @@
+# Real backend values and local-state overrides stay out of the repository (guardrail 15).
+# .terraform.lock.hcl is committed (guardrail 11).
+backend.hcl
+*_override.tf
+*_override.tf.json
