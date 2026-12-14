@@ -1,0 +1,6 @@
+# Example only. Copy to backend.hcl (untracked) and fill in the values the product owner gives the facilitator.
+# Then run: terraform init -backend-config=backend.hcl
+storage_account_name = "stexamplestate"
+container_name       = "tfstate"
+key                  = "landing-zone.tfstate"
+tenant_id            = "00000000-0000-0000-0000-000000000000"
