@@ -38,31 +38,51 @@ const SQUAD_SKILL_NAMES = [
   'test-discipline',
   'tiered-memory',
 ];
-const SKIPPED_PREFIXES = ['.squad/', '.squad-templates/', ...SQUAD_SKILL_NAMES.map((name) => `.github/skills/${name}/`)];
+const SKIPPED_PREFIXES = ['.squad/', ...SQUAD_SKILL_NAMES.map((name) => `.github/skills/${name}/`)];
 
+// Q15: the exact ten built-in Azure role and policy definition IDs approved by the product owner.
+// The allowlist file must list exactly these (id, name, kind, source); anything else is a load error.
+const APPROVED_BUILT_INS = [
+  { id: 'f58310d9-a9f6-439a-9e8d-f62e7b41a168', name: 'Role Based Access Control Administrator', kind: 'role', source: 'https://learn.microsoft.com/azure/role-based-access-control/built-in-roles/privileged#role-based-access-control-administrator' },
+  { id: 'b7e6dc6d-f1e8-4753-8033-0f276bb0955b', name: 'Storage Blob Data Owner', kind: 'role', source: 'https://learn.microsoft.com/azure/role-based-access-control/built-in-roles/storage#storage-blob-data-owner' },
+  { id: '0a9a7e1f-b9d0-4cc4-a60d-0319b160aaa3', name: 'Storage Table Data Contributor', kind: 'role', source: 'https://learn.microsoft.com/azure/role-based-access-control/built-in-roles/storage#storage-table-data-contributor' },
+  { id: 'ba92f5b4-2d11-453d-a403-e96b0029c9fe', name: 'Storage Blob Data Contributor', kind: 'role', source: 'https://learn.microsoft.com/azure/role-based-access-control/built-in-roles/storage#storage-blob-data-contributor' },
+  { id: '2a2b9908-6ea1-4ae2-8e65-a410df84e7d1', name: 'Storage Blob Data Reader', kind: 'role', source: 'https://learn.microsoft.com/azure/role-based-access-control/built-in-roles/storage#storage-blob-data-reader' },
+  { id: '4633458b-17de-408a-b874-0445c86b69e6', name: 'Key Vault Secrets User', kind: 'role', source: 'https://learn.microsoft.com/azure/role-based-access-control/built-in-roles/security#key-vault-secrets-user' },
+  { id: '3913510d-42f4-4e42-8a64-420c390055eb', name: 'Monitoring Metrics Publisher', kind: 'role', source: 'https://learn.microsoft.com/azure/role-based-access-control/built-in-roles/monitor#monitoring-metrics-publisher' },
+  { id: '8c6a50c6-9ffd-4ae7-986f-5fa6111f9a54', name: 'Storage accounts should prevent shared key access', kind: 'policy', source: 'https://learn.microsoft.com/azure/storage/common/policy-reference' },
+  { id: 'b2982f36-99f2-4db5-8eff-283140c09693', name: 'Storage accounts should disable public network access', kind: 'policy', source: 'https://learn.microsoft.com/azure/storage/common/policy-reference' },
+  { id: '12d4fa5e-1f9f-4c21-97a9-b99b3c6611b5', name: 'Azure Key Vault should use RBAC permission model', kind: 'policy', source: 'https://learn.microsoft.com/azure/key-vault/policy-reference' },
+];
+
+// Every quantifier below is bounded (protocol limits: email local part 64, DNS label 63, domain 253),
+// so scanning one line is linear in its length even for a hostile single-line file.
 const INTERNAL_SUFFIXES = 'internal|corp|local|lan|home|intra|private';
-// Host-like context is required (URL, user@host, host:port, host/path), or a bare name with an
-// unambiguous suffix, so Java packages and JS property chains are not flagged.
+const HOST_LABELS = '(?:[a-z0-9-]{1,63}\\.){1,16}';
+// First labels that are far more likely to be a JS/TS object than a host (`this.corp`, `config.lan`).
+const CODE_OBJECT_NAMES = 'this|self|window|document|process|module|exports|config|options|settings|props|state|env|obj|item|data|args|ctx|req|res|context|event|params|opts|conf|global';
+// Host-like context is required (URL, user@host, host:port, host/path), or a bare name (two or more
+// labels) with an unambiguous suffix, so Java packages and JS property chains are not flagged.
 const INTERNAL_HOST_REGEX = new RegExp(
-  `(?:\\/\\/|@)(?:[a-z0-9-]+\\.)+(?:${INTERNAL_SUFFIXES})(?![\\w-])` +
-    `|(?<![\\w.@-])(?:[a-z0-9-]+\\.)+(?:${INTERNAL_SUFFIXES})(?=:\\d{1,5}(?!\\d)|\\/)` +
-    '|(?<![\\w.@/-])(?:[a-z0-9-]+\\.){2,}(?:corp|lan|intra)(?![\\w$-]|\\.[\\w$]|\\()',
+  `(?:\\/\\/|@)${HOST_LABELS}(?:${INTERNAL_SUFFIXES})(?![\\w-])` +
+    `|(?<![\\w.@-])${HOST_LABELS}(?:${INTERNAL_SUFFIXES})(?=:\\d{1,5}(?!\\d)|\\/)` +
+    `|(?<![\\w.@/$-])(?!(?:${CODE_OBJECT_NAMES})\\.)${HOST_LABELS}(?:corp|lan|intra)(?![\\w$-]|\\.[\\w$]|\\()`,
   'gi',
 );
 
 const GENERIC_RULES = [
-  { id: 'email-address', regex: /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi },
+  { id: 'email-address', regex: /[\p{L}\p{N}._%+-]{1,64}@(?:[\p{L}\p{N}-]{1,63}\.){1,126}(?:xn--[a-z0-9-]{1,59}|\p{L}{2,63})(?![\p{L}\p{N}_])/giu },
   { id: 'guid', regex: /(?<![0-9a-f])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![0-9a-f])/gi },
-  { id: 'sharepoint-host', regex: /\b(?:https?:\/\/)?(?:[A-Z0-9-]+\.)+sharepoint\.com\b/gi },
+  { id: 'sharepoint-host', regex: /(?:https?:\/\/)?[A-Z0-9-]{1,63}\.sharepoint\.com\b/gi },
   { id: 'internal-host', regex: INTERNAL_HOST_REGEX, skipLine: /^\s*(?:package|import)\b/i },
   { id: 'aws-account-id', regex: /(?<![\w.])(?<![0-9a-f]{4}-)\d{12}(?!\w|\.\d)/gi },
-  { id: 'aws-arn', regex: /(?<!\w)arn:aws[a-z-]*:[a-z0-9-]+:[a-z0-9-]*:\d{12}:/gi },
+  { id: 'aws-arn', regex: /(?<!\w)arn:aws[a-z-]{0,20}:[a-z0-9-]{1,63}:[a-z0-9-]{0,63}:\d{12}:/gi },
   { id: 'aws-access-key-id', regex: /(?<![A-Z0-9])(?:AKIA|ASIA|AGPA|AIDA|AROA|ANPA|ANVA|AIPA)[A-Z0-9]{16}(?![A-Z0-9])/g },
-  { id: 'aws-secret-access-key', regex: /aws_?secret_?access_?key["'\s:=]+[A-Za-z0-9/+=]{40}(?![A-Za-z0-9/+=])/gi },
-  { id: 'azure-credential', regex: /(?:AccountKey|SharedAccessKey|SharedAccessSignature)\s*=\s*[A-Za-z0-9+/%=_-]{16,}/gi },
-  { id: 'sas-signature', regex: /[?&]sig=[A-Za-z0-9%+/=]{20,}/gi },
-  { id: 'private-key-block', regex: /-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----/g },
-  { id: 'github-token', regex: /\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})/g },
+  { id: 'aws-secret-access-key', regex: /aws_?secret_?access_?key["'\s:=]{1,16}[A-Za-z0-9/+=]{40}(?![A-Za-z0-9/+=])/gi },
+  { id: 'azure-credential', regex: /(?:AccountKey|SharedAccessKey|SharedAccessSignature)\s{0,16}=\s{0,16}[A-Za-z0-9+/%=_-]{16,512}/gi },
+  { id: 'sas-signature', regex: /[?&]sig=[A-Za-z0-9%+/=]{20,512}/gi },
+  { id: 'private-key-block', regex: /-----BEGIN (?:[A-Z]{1,20} ){0,5}PRIVATE KEY-----/g },
+  { id: 'github-token', regex: /\b(?:gh[pousr]_[A-Za-z0-9]{30,255}|github_pat_[A-Za-z0-9_]{30,255})/g },
 ];
 const GENERIC_RULE_IDS = new Set(GENERIC_RULES.map((rule) => rule.id));
 
@@ -173,6 +193,7 @@ function splitLines(text) {
 // ---------------------------------------------------------------------------------------------
 
 const GUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const BUILT_IN_KEYS = new Set(['id', 'name', 'kind', 'source']);
 const ENTRY_KEYS = new Set(['id', 'description', 'ruleId', 'sourceKind', 'matchRegex', 'matchFlags', 'pathRegex', 'pathFlags', 'lineRegex', 'lineFlags']);
 
 // Every allowlist regex is implicitly a full match (^(?:...)$), so an entry can never be unanchored.
@@ -224,19 +245,32 @@ function loadAllowlist(allowlistPath) {
     };
   });
 
-  const builtInIds = new Set();
-  for (const [index, item] of (parsed.builtInIds || []).entries()) {
+  // Q15: the file must list exactly the ten approved built-in definitions; it cannot extend them.
+  if (!Array.isArray(parsed.builtInIds)) {
+    throw new Error(`Allowlist "builtInIds" must list exactly the ${APPROVED_BUILT_INS.length} approved built-in definitions (Q15)`);
+  }
+  const listed = new Map();
+  for (const [index, item] of parsed.builtInIds.entries()) {
     const where = `Allowlist builtInIds #${index + 1}`;
-    if (!item || typeof item.id !== 'string' || !GUID_PATTERN.test(item.id)) throw new Error(`${where} needs a GUID "id"`);
-    if (typeof item.name !== 'string' || item.name.trim() === '') throw new Error(`${where} needs a "name"`);
-    if (item.kind !== 'role' && item.kind !== 'policy') throw new Error(`${where} "kind" must be "role" or "policy"`);
-    if (typeof item.source !== 'string' || !item.source.startsWith('https://learn.microsoft.com/')) {
-      throw new Error(`${where} "source" must be a https://learn.microsoft.com/ link`);
+    if (!item || typeof item !== 'object' || typeof item.id !== 'string' || !GUID_PATTERN.test(item.id)) throw new Error(`${where} needs a GUID "id"`);
+    for (const key of Object.keys(item)) {
+      if (!BUILT_IN_KEYS.has(key)) throw new Error(`${where} has unknown key "${key}"`);
     }
     const id = item.id.toLowerCase();
-    if (builtInIds.has(id)) throw new Error(`${where} duplicates another entry`);
-    builtInIds.add(id);
+    if (listed.has(id)) throw new Error(`${where} duplicates another entry`);
+    listed.set(id, item);
   }
+  for (const approved of APPROVED_BUILT_INS) {
+    const item = listed.get(approved.id);
+    if (!item) throw new Error(`Allowlist "builtInIds" is missing an approved built-in definition (${approved.name}); the approved set is fixed by Q15`);
+    for (const field of ['name', 'kind', 'source']) {
+      if (item[field] !== approved[field]) throw new Error(`Allowlist "builtInIds" entry for ${approved.name} has a different "${field}" than the approved Q15 mapping`);
+    }
+  }
+  if (listed.size !== APPROVED_BUILT_INS.length) {
+    throw new Error(`Allowlist "builtInIds" has entries outside the ${APPROVED_BUILT_INS.length} approved built-in definitions (Q15); additions need a product-owner decision`);
+  }
+  const builtInIds = new Set(APPROVED_BUILT_INS.map((approved) => approved.id));
 
   const binaryFiles = new Map();
   for (const [index, item] of (parsed.binaryFiles || []).entries()) {
@@ -389,46 +423,85 @@ function scanText(source, ctx) {
     }
   });
 
-  // Terms split across line breaks: compare the letters/digits only, mapped back to source lines.
-  if (ctx.terms.length > 0 && lines.length > 1) {
-    const pieces = lines.map(compactText);
-    const joined = pieces.join('');
-    const lineAt = new Uint32Array(joined.length);
-    let offset = 0;
-    pieces.forEach((piece, index) => {
-      lineAt.fill(index, offset, offset + piece.length);
-      offset += piece.length;
+  // Terms with separators removed or moved ("Foo Bar" as "Foo-Bar", or split across line breaks):
+  // compare words concatenated, but only when the match starts and ends on word boundaries, so a
+  // short term cannot match the tail of one word plus the head of another ("in" + "telemetry").
+  if (ctx.terms.length > 0) {
+    const words = [];
+    const pieces = [];
+    let length = 0;
+    lines.forEach((line, lineIndex) => {
+      for (const word of foldText(line).matchAll(/[\p{L}\p{N}]+/gu)) {
+        words.push({ start: length, end: length + word[0].length, line: lineIndex });
+        pieces.push(word[0]);
+        length += word[0].length;
+      }
     });
+    const joined = pieces.join('');
+    const wordAt = new Int32Array(joined.length);
+    words.forEach((word, index) => wordAt.fill(index, word.start, word.end));
+
     for (const term of ctx.terms) {
       if (term.compact.length === 0) continue;
-      let from = 0;
-      let at = joined.indexOf(term.compact, from);
+      let at = joined.indexOf(term.compact);
       while (at !== -1) {
-        const startLine = lineAt[at];
-        const endLine = lineAt[at + term.compact.length - 1];
-        const key = `${term.id}:${startLine + 1}`;
-        if (endLine > startLine && endLine - startLine <= MAX_CROSS_LINE_SPAN && !seenDeny.has(key)) {
+        const first = words[wordAt[at]];
+        const last = words[wordAt[at + term.compact.length - 1]];
+        const key = `${term.id}:${first.line + 1}`;
+        if (first.start === at && last.end === at + term.compact.length && last.line - first.line <= MAX_CROSS_LINE_SPAN && !seenDeny.has(key)) {
           seenDeny.add(key);
-          findings.push(newFinding(source, term.id, startLine + 1, { lineText: '', matchText: '' }));
+          findings.push(newFinding(source, term.id, isPath ? 'name' : first.line + 1, { lineText: '', matchText: '' }));
         }
-        from = at + 1;
-        at = joined.indexOf(term.compact, from);
+        at = joined.indexOf(term.compact, at + 1);
       }
     }
   }
   return findings;
 }
 
-function decodeText(buffer) {
-  if (buffer.length >= 2 && buffer[0] === 0xff && buffer[1] === 0xfe) {
-    return buffer.subarray(2).toString('utf16le');
+const UTF8 = new TextDecoder('utf-8', { fatal: true });
+const UTF16LE = new TextDecoder('utf-16le', { fatal: true });
+
+// Known binary formats are rejected by extension or magic bytes even when the content looks like text
+// (an ASCII PDF has no NUL bytes). A reviewed binary can still be pinned by path and sha256.
+const BINARY_EXTENSIONS = new Set([
+  'pdf', 'png', 'jpg', 'jpeg', 'gif', 'bmp', 'ico', 'tif', 'tiff', 'webp', 'heic', 'psd',
+  'zip', 'jar', 'war', 'ear', 'gz', 'tgz', 'bz2', 'xz', '7z', 'rar', 'tar', 'zst', 'cab', 'whl', 'nupkg',
+  'doc', 'docx', 'docm', 'dot', 'dotx', 'xls', 'xlsx', 'xlsm', 'xlsb', 'ppt', 'pptx', 'pptm', 'odt', 'ods', 'odp', 'vsd', 'vsdx', 'msg', 'pst', 'one',
+  'exe', 'dll', 'so', 'dylib', 'class', 'pyc', 'bin', 'wasm', 'sqlite', 'mdb', 'accdb', 'iso', 'dmg', 'vhd', 'vhdx',
+  'mp3', 'mp4', 'mov', 'avi', 'mkv', 'wav', 'flac', 'ogg', 'webm', 'ttf', 'otf', 'woff', 'woff2', 'eot',
+]);
+const MAGIC_PREFIXES = [
+  '%PDF-', '\x89PNG\r\n\x1a\n', '\xff\xd8\xff', 'GIF87a', 'GIF89a', 'PK\x03\x04', 'PK\x05\x06', 'PK\x07\x08',
+  '\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1', '\x1f\x8b\x08', '7z\xbc\xaf\x27\x1c', 'Rar!\x1a\x07', '\xfd7zXZ\x00',
+  'II*\x00', 'MM\x00*', '\x7fELF', 'SQLite format 3\x00', 'OggS', 'fLaC', 'wOFF', 'wOF2',
+].map((prefix) => Buffer.from(prefix, 'latin1'));
+
+function isKnownBinary(relativePath, buffer) {
+  const dot = relativePath.lastIndexOf('.');
+  if (dot > relativePath.lastIndexOf('/') && BINARY_EXTENSIONS.has(relativePath.slice(dot + 1).toLowerCase())) return true;
+  if (MAGIC_PREFIXES.some((magic) => buffer.subarray(0, magic.length).equals(magic))) return true;
+  const riff = buffer.length >= 12 && buffer.subarray(0, 4).toString('latin1') === 'RIFF';
+  if (riff && ['WEBP', 'WAVE', 'AVI '].includes(buffer.subarray(8, 12).toString('latin1'))) return true;
+  return buffer.length >= 262 && buffer.subarray(257, 262).toString('latin1') === 'ustar';
+}
+
+// Returns { text } or { ruleId } naming why the content cannot be inspected as text.
+function decodeText(relativePath, buffer) {
+  if (isKnownBinary(relativePath, buffer)) return { ruleId: 'binary-file' };
+  try {
+    if (buffer.length >= 2 && buffer[0] === 0xff && buffer[1] === 0xfe) {
+      return { text: UTF16LE.decode(buffer.subarray(2)) };
+    }
+    if (buffer.length >= 2 && buffer[0] === 0xfe && buffer[1] === 0xff) {
+      if ((buffer.length - 2) % 2 !== 0) return { ruleId: 'invalid-text-encoding' };
+      return { text: UTF16LE.decode(Buffer.from(buffer.subarray(2)).swap16()) };
+    }
+    if (buffer.includes(0)) return { ruleId: 'binary-file' };
+    return { text: UTF8.decode(buffer) };
+  } catch {
+    return { ruleId: 'invalid-text-encoding' };
   }
-  if (buffer.length >= 2 && buffer[0] === 0xfe && buffer[1] === 0xff) {
-    const body = Buffer.from(buffer.subarray(2, buffer.length - ((buffer.length - 2) % 2)));
-    return body.swap16().toString('utf16le');
-  }
-  if (buffer.includes(0)) return null;
-  return buffer.toString('utf8');
 }
 
 function shouldSkip(relativePath, participantEdition) {
@@ -511,13 +584,17 @@ function scanFiles(root, listing, ctx, participantEdition) {
     try {
       stat = fs.lstatSync(full);
     } catch {
+      unsupported('unreadable-file');
       continue;
     }
     if (stat.isSymbolicLink()) {
       unsupported('symlink');
       continue;
     }
-    if (!stat.isFile()) continue;
+    if (!stat.isFile()) {
+      unsupported('unreadable-file');
+      continue;
+    }
 
     let buffer;
     try {
@@ -526,13 +603,13 @@ function scanFiles(root, listing, ctx, participantEdition) {
       unsupported('unreadable-file');
       continue;
     }
-    const text = decodeText(buffer);
-    if (text === null) {
+    const decoded = decodeText(entry.rel, buffer);
+    if (decoded.ruleId) {
       const pinned = ctx.allowlist.binaryFiles.get(entry.rel);
-      if (pinned !== crypto.createHash('sha256').update(buffer).digest('hex')) unsupported('binary-file');
+      if (pinned !== crypto.createHash('sha256').update(buffer).digest('hex')) unsupported(decoded.ruleId);
       continue;
     }
-    findings.push(...scanText({ ...fileSource, text }, ctx));
+    findings.push(...scanText({ ...fileSource, text: decoded.text }, ctx));
   }
   return { findings, scanned };
 }

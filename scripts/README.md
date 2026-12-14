@@ -18,13 +18,17 @@ Node.js built-ins only. Run from inside the repository: `node scripts/check-agno
 - **Tracked files only** (`git ls-files`), plus file names. Untracked files (`.env`, `node_modules`, scratch fixtures) are
   not scanned until you `git add` them. Outside a git repository it walks the file system instead.
 - Binary files, symlinks, submodules and unreadable files are findings (`binary-file`, `symlink`, `submodule`,
-  `unreadable-file`), because the scanner cannot inspect them. A reviewed binary can be pinned in the allowlist
+  `unreadable-file`, `invalid-text-encoding`), because the scanner cannot inspect them. Known binary formats (PDF,
+  images, archives, Office documents, executables and so on) are rejected by extension or magic bytes even when the
+  content looks like text. Invalid UTF-8 is a finding, as are a tracked file that is missing from the working tree, one
+  that cannot be read, and a tracked path that is not a regular file. A reviewed binary can be pinned in the allowlist
   (`binaryFiles`: path, sha256, reason). UTF-16 files with a BOM are decoded and scanned.
 - Text is normalised before matching (NFKC, zero-width and other format characters removed). Denylist matching is also
-  case- and accent-insensitive and catches a term split across up to eight lines. Look-alike letters from other
-  scripts (homoglyphs) are not detected.
-- N-06 scope: `.squad/`, `.squad-templates/` and the nineteen Squad-owned skill directories under `.github/skills/` are
-  skipped. The lab's own skills and every other file are scanned. `--participant-edition` disables all skips.
+  case- and accent-insensitive. A term whose separators were changed (`Foo Bar` written as `Foo-Bar`) or that is split
+  across up to eight lines is found when the match starts and ends on word boundaries, so a short term does not match
+  the end of one word plus the start of the next.
+- N-06 scope: `.squad/` and the nineteen Squad-owned skill directories under `.github/skills/` are skipped. The lab's
+  own skills and every other file are scanned. `--participant-edition` disables all skips.
 - `--commit-messages` also scans commit message bodies; see below.
 
 ### Options
@@ -67,8 +71,39 @@ In CI, check out with `fetch-depth: 0` so the base branch is available.
   - The all-zeros GUID, which `tests/hooks/deny-destructive.test.cjs` uses.
   - The Copilot noreply and `Copilot-Session` commit trailers (commit messages only).
 - `builtInIds` (Q15): exactly the ten documented Azure built-in role and policy definition IDs, matched as exact
-  full GUIDs in any file. Each entry needs a name, a kind (`role` or `policy`) and a Microsoft Learn link. Every other
-  GUID still fails.
+  full GUIDs in any file. The script hard-codes the approved ten (ID, name, kind and Microsoft Learn link), and the
+  allowlist file must list exactly those. An added, removed, substituted or altered entry exits 2, so the file cannot
+  extend the set. Changing the set needs a product-owner decision plus edits to the script, the file and the tests.
+  Every other GUID still fails.
+
+### Stricter than guardrail 1
+
+Guardrail 1 lists four generic patterns (email addresses, GUIDs, SharePoint hosts, internal host names) plus the
+denylist. The script deliberately goes further, and the extra checks are not described in the bootstrap:
+
+- Extra rules: AWS account IDs and ARNs, AWS access keys and secret keys, Azure connection-string and SAS credentials,
+  private-key blocks and GitHub tokens.
+- Binary and encoding checks: binary files, invalid UTF-8, symlinks and submodules are findings, with the SHA-pinned
+  `binaryFiles` exception for a reviewed binary.
+
+Both are stricter than the guardrail, never looser. Anything that adds a pin or an allowlist entry needs review.
+
+### Performance
+
+Every pattern is bounded to protocol limits (email local part 64 characters, domain labels 63, domain 253), so a
+hostile single-line file of several megabytes scans in linear time. The test suite includes a 1 MB single-line
+regression for every rule.
+
+### Known limitations
+
+- Homoglyphs: look-alike letters from other scripts (for example Cyrillic letters in a denylisted name) are not
+  detected in the denylist. This is an accepted residual risk. Unicode letters in email domains are matched.
+- A term split across lines is matched only when it starts and ends on word boundaries, so a term glued to other
+  letters across a line break is not found. Terms on one line are still matched as substrings.
+- A bare two-label host (a name followed by `corp`, `lan` or `intra`) is flagged. Names that start with
+  a common code object (`this`, `config`, `options` and similar), property chains and `package` or `import` lines are
+  not flagged.
+- Distinctive denylist terms work best: very short terms are matched as plain substrings within a line.
 
 ### Output and exit codes
 

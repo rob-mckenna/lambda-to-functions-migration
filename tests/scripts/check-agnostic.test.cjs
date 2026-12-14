@@ -3,7 +3,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
+const { execFile, spawnSync } = require('node:child_process');
 const test = require('node:test');
 
 const repoRoot = path.resolve(__dirname, '..', '..');
@@ -71,6 +71,14 @@ function makeRepo(t, files = {}) {
 
 const hits = (result) => result.stdout.split('\n').filter((line) => line.startsWith(' - ')).map((line) => line.slice(3));
 const output = (result) => `${result.stdout}\n${result.stderr}`;
+
+const realAllowlist = () => JSON.parse(fs.readFileSync(path.join(repoRoot, 'scripts', 'check-agnostic.allowlist.json'), 'utf8'));
+const allowlistWith = (overrides) => ({ ...realAllowlist(), ...overrides });
+const writeAllowlist = (t, content) => {
+  const file = path.join(mkDir(t), 'allow.json');
+  fs.writeFileSync(file, JSON.stringify(content));
+  return file;
+};
 
 test('denylist hit fails, names the file, line and rule, and never prints the term', (t) => {
   const term = syntheticTerm();
@@ -163,16 +171,17 @@ test('allowlist entries can never hide a denylist hit (loader and scan)', (t) =>
   };
   for (const [label, rule] of Object.entries(bad)) {
     const file = path.join(mkDir(t), 'allow.json');
-    fs.writeFileSync(file, JSON.stringify({ version: 2, rules: [rule] }));
+    fs.writeFileSync(file, JSON.stringify(allowlistWith({ rules: [rule] })));
     const loaded = runCheck(dir, ['--allowlist', file], { LAB_DENYLIST: term });
     assert.equal(loaded.status, 2, `${label}: ${output(loaded)}`);
+    assert.doesNotMatch(loaded.stderr, /builtInIds/, `${label} must fail for its own reason: ${loaded.stderr}`);
   }
 });
 
 test('allowlist regexes are full-match: an entry cannot be widened by a substring', (t) => {
   const dir = makeRepo(t, { 'a.md': `mail ${at('p', 'x-example.com')}\n` });
   const file = path.join(mkDir(t), 'allow.json');
-  fs.writeFileSync(file, JSON.stringify({ version: 2, rules: [{ id: 'x', ruleId: 'email-address', matchRegex: 'example\\.com' }] }));
+  fs.writeFileSync(file, JSON.stringify(allowlistWith({ rules: [{ id: 'x', ruleId: 'email-address', matchRegex: 'example\\.com' }] })));
   const result = runCheck(dir, ['--allowlist', file]);
   assert.equal(result.status, 1, output(result));
 });
@@ -234,11 +243,11 @@ test('N-06 scope: Squad paths are skipped, the lab skill and other skills are sc
   const bad = `${at('lab', 'lookalike-domain.dev')}\n`;
   const dir = makeRepo(t, {
     '.squad/notes.md': bad,
-    '.squad-templates/notes.md': bad,
     '.github/skills/test-discipline/SKILL.md': bad,
     '.github/skills/functions-migration-standards/SKILL.md': bad,
     '.github/skills/other-skill/SKILL.md': bad,
     'docs/ok.md': 'fine\n',
+    '.squad-templates/notes.md': bad,
   });
 
   const main = runCheck(dir);
@@ -246,8 +255,9 @@ test('N-06 scope: Squad paths are skipped, the lab skill and other skills are sc
   assert.deepEqual(hits(main), [
     '.github/skills/functions-migration-standards/SKILL.md:1 [email-address]',
     '.github/skills/other-skill/SKILL.md:1 [email-address]',
+    '.squad-templates/notes.md:1 [email-address]',
   ]);
-  assert.match(main.stdout, /scanned 3 file\(s\)/);
+  assert.match(main.stdout, /scanned 4 file\(s\)/);
 
   const participant = runCheck(dir, ['--participant-edition']);
   assert.equal(hits(participant).length, 5);
@@ -366,7 +376,7 @@ test('identifier and secret patterns: account IDs, ARNs, keys, connection string
 
 test('internal-host: real hosts are flagged, Java packages and JS properties are not', (t) => {
   const dir = makeRepo(t, {
-    'hosts.md': [`curl ${'https://svc.team.'}${'corp/x'}`, `${'db01.team.'}${'internal:5432'}`, `${'build.team.'}${'corp'}`, `${at('svc', 'host.corp')}`, ''].join('\n'),
+    'hosts.md': [`curl ${'https://svc.team.'}${'corp/x'}`, `${'db01.team.'}${'internal:5432'}`, `${'build.team.'}${'corp'}`, `${at('svc', dotted('host', 'corp'))}`, ''].join('\n'),
     'Code.java': [`import ${dotted('com', 'acme', 'corp')};`, `package ${dotted('com', 'acme', 'internal')};`, `${dotted('this', 'private')}.x = 1;`, `x = ${dotted('config', 'network', 'local')};`, ''].join('\n'),
   });
   const result = runCheck(dir);
@@ -436,6 +446,227 @@ test('commit mode never scans full history: ranges are validated and the default
   git(dir, 'update-ref', 'refs/remotes/origin/release', base);
   const byBaseRef = runCheck(dir, ['--commit-messages'], { GITHUB_BASE_REF: 'release' });
   assert.match(byBaseRef.stdout, /origin\/release\.\.HEAD/);
+});
+
+test('Unicode email domains and bare two-label internal hosts are flagged; code-like text is not', (t) => {
+  const unicodeDomain = ['ex', '\u00e4', 'mple.dev'].join('');
+  const hostSuffixes = ['corp', 'lan', 'intra'];
+  const dir = makeRepo(t, {
+    'unicode.md': [at('person', unicodeDomain), at('\u00e9l\u00e8ve', dotted('mail', unicodeDomain)), at('person', dotted('b\u00fccher', 'de')), ''].join('\n'),
+    'hosts.md': [...hostSuffixes.map((suffix) => `connect to ${dotted('db01', suffix)} now`), `(${dotted('db01', 'corp')})`, dotted('files', 'lan'), ''].join('\n'),
+    'near-misses.md': [
+      `${dotted('this', 'corp')}.name = 1;`,
+      `x = ${dotted('config', 'lan')};`,
+      `${dotted('settings', 'corp', 'name')} = 2;`,
+      `${dotted('db01', 'corp')}x and ${dotted('db01', 'corporate')}`,
+      `${dotted('acme', 'corporation')} ${dotted('db01', 'landing')}`,
+      `no-at-sign ${dotted('person', 'dev')} and ${at('', unicodeDomain)}`,
+      `${at('person', 'localhost')} ${at('x', dotted('e', 'c'))}`,
+      '',
+    ].join('\n'),
+    'Code.java': `import ${dotted('com', 'acme', 'corp')};\npackage ${dotted('org', 'acme', 'lan')};\nclass A {}\n`,
+  });
+  const result = runCheck(dir);
+  assert.equal(result.status, 1, output(result));
+  assert.deepEqual(hits(result), [
+    'hosts.md:1 [internal-host]',
+    'hosts.md:2 [internal-host]',
+    'hosts.md:3 [internal-host]',
+    'hosts.md:4 [internal-host]',
+    'hosts.md:5 [internal-host]',
+    'unicode.md:1 [email-address]',
+    'unicode.md:2 [email-address]',
+    'unicode.md:3 [email-address]',
+  ]);
+});
+
+test('denylist terms are not matched across line breaks inside other words; within-line and word-boundary splits are', (t) => {
+  const term = syntheticTerm();
+  const head = term.slice(0, 6);
+  const tail = term.slice(6);
+  const spaced = `${term.slice(0, 7)} ${term.slice(7)}`;
+  const dir = makeRepo(t, {
+    // the continuation is the start of a longer word, or the head is the end of a longer word
+    'longer-tail.txt': `this is ${head}\n${tail}suffix more\n`,
+    'longer-head.txt': `prefix${head}\n${tail} more\n`,
+    'unrelated.txt': `${head}\nother words\n${tail}\n`,
+    // true splits and separator changes are still found, on one line and across lines
+    'split.txt': `see ${head}\n${tail} more\n`,
+    'hyphenated.txt': `x ${head}-\n  ${tail}\n`,
+    'same-line-separator.txt': `value: ${term.slice(0, 7)}-${term.slice(7)} here\n`,
+    'underscored.txt': `${term.slice(0, 7)}_${term.slice(7)}\n`,
+  });
+  const result = runCheck(dir, [], { LAB_DENYLIST: spaced });
+  assert.equal(result.status, 1, output(result));
+  assert.deepEqual(hits(result), [
+    'hyphenated.txt:1 [denylist-1]',
+    'same-line-separator.txt:1 [denylist-1]',
+    'split.txt:1 [denylist-1]',
+    'underscored.txt:1 [denylist-1]',
+  ]);
+  assert.ok(!output(result).toLowerCase().includes(term));
+});
+
+// Each case is one line of at least 1 MB aimed at one rule's worst case.
+const ADVERSARIAL_LINES = {
+  'dotted labels (email, sharepoint, internal-host)': () => 'a.'.repeat(600000),
+  'at-signs between labels': () => 'a@a.'.repeat(300000),
+  'maximum-length local parts': () => `${'a'.repeat(64)}@x.`.repeat(18000),
+  'long domain chains without a valid TLD': () => `a@${'a.'.repeat(120)}1`.repeat(4500),
+  'URL-like prefixes': () => `//${'a.'.repeat(20)}`.repeat(25000),
+  'hyphenated labels': () => `${'a-'.repeat(31)}a.`.repeat(18000),
+  'unicode letters': () => '\u00e4.'.repeat(400000),
+  'digits': () => '1'.repeat(1200000),
+  'GUID-like groups': () => '00000000-'.repeat(130000),
+  'ARN prefixes': () => 'arn:aws:'.repeat(150000) + 'a-'.repeat(1000),
+  'long ARN service names': () => `arn:aws${'a-'.repeat(40)}:${'a-'.repeat(40)}`.repeat(9000),
+  'azure credential keys with padding': () => `AccountKey${' '.repeat(40)}`.repeat(25000),
+  'one long credential value': () => `SharedAccessKey=${'a'.repeat(1200000)}`,
+  'AWS secret key separators': () => `aws_secret_access_key${'='.repeat(40)}`.repeat(20000),
+  'SAS and token runs': () => `?sig=${'a'.repeat(1200000)}`,
+  'GitHub token run': () => `ghp_${'a'.repeat(1200000)}`,
+  'private key header words': () => `-----BEGIN ${'A '.repeat(5)}`.repeat(80000),
+  'unbounded private key words': () => `-----BEGIN ${'A '.repeat(600000)}`,
+  'repeated short denylist term': () => 'zz '.repeat(400000),
+};
+
+test('adversarial single-line files (1 MB or more) finish within a strict budget for every rule and the denylist', async (t) => {
+  const budgetMs = 10000;
+  const queue = Object.entries(ADVERSARIAL_LINES).map(([label, build]) => {
+    const line = build();
+    assert.ok(Buffer.byteLength(line) >= 1000000, `${label} must be at least 1 MB`);
+    const dir = mkDir(t);
+    write(dir, 'big.txt', `${line}\n`);
+    return { label, dir };
+  });
+  const failures = [];
+  const worker = async () => {
+    for (let item = queue.pop(); item; item = queue.pop()) {
+      const started = Date.now();
+      const outcome = await new Promise((resolve) => {
+        execFile(
+          process.execPath,
+          [scriptPath],
+          {
+            cwd: item.dir,
+            env: { ...process.env, LAB_DENYLIST: 'zz,zzsyn-never-present', GIT_CEILING_DIRECTORIES: os.tmpdir() },
+            timeout: budgetMs,
+            killSignal: 'SIGKILL',
+            maxBuffer: 64 * 1024 * 1024,
+          },
+          (error, stdout, stderr) => resolve({ error, stderr }),
+        );
+      });
+      const elapsed = Date.now() - started;
+      const status = outcome.error ? outcome.error.code : 0;
+      if (outcome.error && outcome.error.killed) failures.push(`${item.label}: did not finish within ${budgetMs} ms`);
+      else if (status !== 0 && status !== 1) failures.push(`${item.label}: exit ${status}: ${outcome.stderr}`);
+      else if (elapsed >= budgetMs) failures.push(`${item.label}: took ${elapsed} ms`);
+    }
+  };
+  await Promise.all([worker(), worker(), worker(), worker()]);
+  assert.deepEqual(failures, []);
+});
+
+test('Q15: the allowlist cannot add, remove or substitute an approved built-in definition', (t) => {
+  const dir = makeRepo(t, { 'a.md': 'fine\n' });
+  const eleventh = { id: syntheticGuid(), name: 'Owner', kind: 'role', source: 'https://learn.microsoft.com/azure/role-based-access-control/built-in-roles/general#owner' };
+  const mutate = (change) => {
+    const content = realAllowlist();
+    change(content.builtInIds);
+    return content;
+  };
+  const cases = {
+    'added entry': mutate((ids) => ids.push(eleventh)),
+    'removed entry': mutate((ids) => ids.pop()),
+    'all removed': mutate((ids) => ids.splice(0)),
+    'builtInIds omitted': (() => {
+      const content = realAllowlist();
+      delete content.builtInIds;
+      return content;
+    })(),
+    'substituted id': mutate((ids) => {
+      ids[3] = { ...ids[3], id: eleventh.id };
+    }),
+    'substituted id, same count and metadata': mutate((ids) => {
+      ids[0] = { ...eleventh, name: ids[0].name, source: ids[0].source };
+    }),
+    'renamed': mutate((ids) => {
+      ids[1] = { ...ids[1], name: 'Owner' };
+    }),
+    'kind changed': mutate((ids) => {
+      ids[2] = { ...ids[2], kind: 'policy' };
+    }),
+    'source changed': mutate((ids) => {
+      ids[4] = { ...ids[4], source: 'https://learn.microsoft.com/azure/other' };
+    }),
+    'duplicate entry replacing another': mutate((ids) => {
+      ids[9] = { ...ids[0] };
+    }),
+    'extra key': mutate((ids) => {
+      ids[5] = { ...ids[5], note: 'x' };
+    }),
+  };
+  for (const [label, content] of Object.entries(cases)) {
+    const result = runCheck(dir, ['--allowlist', writeAllowlist(t, content)]);
+    assert.equal(result.status, 2, `${label}: ${output(result)}`);
+    assert.match(result.stderr, /builtInIds/, label);
+  }
+
+  // An eleventh GUID is not content-allowed either, with the real allowlist.
+  const target = makeRepo(t, { 'b.md': `${eleventh.id}\n` });
+  assert.deepEqual(hits(runCheck(target)), ['b.md:1 [guid]']);
+});
+
+test('binary and unreadable tracked files are findings, not silent passes', (t) => {
+  const dir = makeRepo(t, {});
+  const asciiPdf = `%PDF-1.4\n1 0 obj\n<< /Title (${at('someone', 'lookalike-domain.dev')}) >>\nendobj\n%%EOF\n`;
+  write(dir, 'doc.pdf', asciiPdf);
+  write(dir, 'renamed.txt', asciiPdf);
+  write(dir, 'photo.png', 'plain ascii that is not an image\n');
+  write(dir, 'archive.dat', Buffer.concat([Buffer.from('PK\x03\x04'), Buffer.from('ascii only\n')]));
+  write(dir, 'latin1.txt', Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x0a]));
+  write(dir, 'truncated.txt', Buffer.from([0x61, 0xe2, 0x82]));
+  write(dir, 'zero-byte.txt', Buffer.from([0x61, 0x00, 0x62]));
+  write(dir, 'odd-utf16be.txt', Buffer.from([0xfe, 0xff, 0x00, 0x61, 0x00]));
+  write(dir, 'bom.txt', Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(`${at('lab', 'lookalike-domain.dev')}\n`)]));
+  write(dir, 'plain.txt', 'caf\u00e9 and a UTF-8 line\n');
+  write(dir, 'gone.txt', 'tracked, then deleted from the work tree\n');
+  write(dir, 'swapped.txt', 'tracked file, later replaced by a directory\n');
+  git(dir, 'add', '-A');
+  fs.rmSync(path.join(dir, 'gone.txt'));
+  fs.rmSync(path.join(dir, 'swapped.txt'));
+  write(dir, 'swapped.txt/inner.txt', 'inside\n');
+
+  const result = runCheck(dir);
+  assert.equal(result.status, 1, output(result));
+  assert.deepEqual(hits(result), [
+    'archive.dat:file [binary-file]',
+    'bom.txt:1 [email-address]',
+    'doc.pdf:file [binary-file]',
+    'gone.txt:file [unreadable-file]',
+    'latin1.txt:file [invalid-text-encoding]',
+    'odd-utf16be.txt:file [invalid-text-encoding]',
+    'photo.png:file [binary-file]',
+    'renamed.txt:file [binary-file]',
+    'swapped.txt:file [unreadable-file]',
+    'truncated.txt:file [invalid-text-encoding]',
+    'zero-byte.txt:file [binary-file]',
+  ]);
+  assert.match(result.stdout, /scanned 12 file\(s\)/);
+});
+
+test('a reviewed binary pinned by path and sha256 passes; a changed one fails again', (t) => {
+  const pdf = Buffer.from('%PDF-1.4\nsynthetic\n%%EOF\n');
+  const dir = makeRepo(t, { 'docs/figure.pdf': pdf, 'docs/other.pdf': pdf });
+  const sha = crypto.createHash('sha256').update(pdf).digest('hex');
+  const allow = writeAllowlist(t, allowlistWith({ binaryFiles: [{ path: 'docs/figure.pdf', sha256: sha, reason: 'synthetic fixture' }] }));
+
+  const pinned = runCheck(dir, ['--allowlist', allow]);
+  assert.deepEqual(hits(pinned), ['docs/other.pdf:file [binary-file]']);
+
+  write(dir, 'docs/figure.pdf', Buffer.concat([pdf, Buffer.from('changed\n')]));
+  assert.deepEqual(hits(runCheck(dir, ['--allowlist', allow])), ['docs/figure.pdf:file [binary-file]', 'docs/other.pdf:file [binary-file]']);
 });
 
 test('usage and I/O errors exit 2', (t) => {
