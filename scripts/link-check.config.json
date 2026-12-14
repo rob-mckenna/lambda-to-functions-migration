@@ -1,0 +1,38 @@
+{
+  "excludePathPrefixes": [
+    ".squad/",
+    ".git/",
+    "node_modules/",
+    "target/",
+    ".terraform/"
+  ],
+  "excludePathContains": [
+    "/generated/"
+  ],
+  "placeholderOrExampleUrlPatterns": [
+    "^https?://(?:www\\.)?example\\.com(?:/|$)",
+    "^https?://(?:www\\.)?example\\.org(?:/|$)",
+    "^https?://localhost(?::\\d+)?(?:/|$)",
+    "^https?://127\\.0\\.0\\.1(?::\\d+)?(?:/|$)",
+    "^https?://partner\\.dev(?:/|$)"
+  ],
+  "externalSkipPatterns": [
+    "^https?://learn\\.microsoft\\.com/training/support/mcp/?$"
+  ],
+  "externalAuthOptionalPatterns": [
+    "^https?://www\\.npmjs\\.com/"
+  ],
+  "externalTransientErrorPatterns": [
+    "Resolving timed out",
+    "Could not resolve host",
+    "Connection timed out"
+  ],
+  "external": {
+    "connectTimeoutSeconds": 20,
+    "maxTimeSeconds": 75,
+    "maxRetries": 3,
+    "retryDelaySeconds": 3,
+    "concurrency": 6,
+    "userAgent": "lambda-to-functions-migration-link-check/1.0"
+  }
+}

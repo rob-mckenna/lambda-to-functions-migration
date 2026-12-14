@@ -18,7 +18,8 @@ it yet.
 | Microsoft Learn MCP server (`mslearn` entry in `.mcp.json`) | Remote HTTP service, `https://learn.microsoft.com/api/mcp`; it has no client version to pin | Read `.mcp.json`; the server's tools list in a session | Entry read, 2026-12-13 | [Microsoft Learn MCP](https://learn.microsoft.com/training/support/mcp) |
 | Terraform MCP server (optional, P2) | To verify (pin when it's added, §14) | Read `.mcp.json` | To verify: not added yet | [HashiCorp Terraform MCP server](https://github.com/hashicorp/terraform-mcp-server) |
 | GitHub Actions used in CI | To verify (each action pinned by commit SHA when the workflow is added) | Read `.github/workflows/` | To verify: no CI workflow yet | [GitHub Actions security hardening](https://docs.github.com/actions/security-for-github-actions/security-guides/security-hardening-for-github-actions#using-third-party-actions) |
-| Markdown lint and link-check tools | To verify (pinned when their configuration is added) | To verify | To verify: not added yet | — |
+| markdownlint CLI (`markdownlint-cli2`) | Pinned 0.18.1 (`npx --yes markdownlint-cli2@0.18.1`) | `npx --yes markdownlint-cli2@0.18.1 --version` | markdownlint-cli2 v0.18.1 (markdownlint v0.38.0), run, 2026-12-14 | [markdownlint-cli2](https://www.npmjs.com/package/markdownlint-cli2) |
+| Markdown link check (`scripts/docs-check.mjs`) | Pinned in-repo script plus `scripts/link-check.config.json` (runs with pinned curl options and no auth headers) | `node scripts/docs-check.mjs links:relative` and `node scripts/docs-check.mjs links:external` | Added and run, 2026-12-14 | — |
 
 ## Azure Skills plugin pin in build sessions
 
