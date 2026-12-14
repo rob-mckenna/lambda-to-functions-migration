@@ -228,5 +228,15 @@
     "status": "active",
     "createdAt": "2026-12-14T16:29:25.064Z",
     "updatedAt": "2026-12-14T16:29:25.064Z"
+  },
+  {
+    "id": "a418ac80-6f80-453e-9333-b827e74ff3ba",
+    "class": "DECISION",
+    "loadGuidance": "ALWAYS",
+    "title": "Q16: PR #64 closes #12; CI fmt/validate delivered by #14",
+    "path": ".squad\\decisions\\inbox\\rob-mckenna-via-copilot-q16-pr-64-closes-12-ci-fmt-validate-delivered-by-14-a418ac80.md",
+    "status": "active",
+    "createdAt": "2026-12-14T16:35:45.163Z",
+    "updatedAt": "2026-12-14T16:35:45.163Z"
   }
 ]
