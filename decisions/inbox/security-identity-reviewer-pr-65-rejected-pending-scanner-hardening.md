@@ -1,0 +1,5 @@
+### 2026-12-14T10-04-46: PR #65 rejected pending scanner hardening
+**By:** security-identity-reviewer
+**What:** PR #65 rejected pending scanner hardening
+**References:** PR #65, Issue #8, Issue #14, SQUAD_BOOTSTRAP.md guardrail 1
+**Why:** REQUEST CHANGES on PR #65 at f6a0de7c63a01bc2c71ee7e779b1570cd2b7c50f. The denylist gate fails open when missing or parsed empty; generic allowlist rules can suppress denylist hits and permit whole-file suppression; binaries, symlinks, filenames, Unicode and line-split values are missed; AWS account/ARN and common secret formats are not covered; and the ten public Azure built-in GUIDs require exact named GUID-only allowlist entries. Revision owner must be platform-engineer; Tester is locked out for this revision cycle. PR comment: https://github.com/rob-mckenna/lambda-to-functions-migration/pull/65#issuecomment-7694822601
