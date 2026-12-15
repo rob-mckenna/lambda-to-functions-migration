@@ -1,0 +1,5 @@
+### 2026-12-15T03-12-31: PR #68 supply-chain review requests changes
+**By:** security-identity-reviewer
+**What:** PR #68 supply-chain review requests changes
+**References:** PR #68, issue #15, Lead comment issuecomment-7721557050, SQUAD_BOOTSTRAP.md guardrail 12
+**Why:** At head ac2ebaffee23ac278c64c56797e26581720ecf4f, PR #68 should be REQUEST CHANGES. Two MEDIUM findings disagree with the Lead's severity: (1) Lead #7 is security-relevant because NPM_REGISTRY_URL accepts plaintext HTTP while NPM_TOKEN is passed into the container, enabling token theft and package MITM; HTTP must be restricted to the Ubuntu apt mirror only. (2) Lead #9 is security-relevant because LAB_BASE_IMAGE may be a mutable tag and executes as root before every downstream integrity check; mirror overrides must remain digest-pinned. Reviewer lockout applies: the Platform Engineer authored the PR, so recommend the Functions Migration Engineer revise it.
