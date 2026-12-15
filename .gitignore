@@ -51,3 +51,5 @@ local.settings.json
 # Build and dependency output
 node_modules/
 target/
+# Test scratch output
+tests/.tmp/
