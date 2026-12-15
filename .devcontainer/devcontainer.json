@@ -1,0 +1,33 @@
+{
+  "name": "Lambda to Azure Functions migration lab",
+  "build": {
+    "dockerfile": "Dockerfile",
+    "context": ".",
+    "args": {
+      "BASE_IMAGE_REPOSITORY": "${localEnv:LAB_BASE_IMAGE_REPOSITORY}",
+      "APT_MIRROR_URL": "${localEnv:LAB_APT_MIRROR_URL}",
+      "NODE_DIST_URL": "${localEnv:LAB_NODE_DIST_URL}",
+      "NPM_REGISTRY_URL": "${localEnv:LAB_NPM_REGISTRY_URL}",
+      "JDK_DOWNLOAD_URL": "${localEnv:LAB_JDK_DOWNLOAD_URL}",
+      "MAVEN_MIRROR_URL": "${localEnv:LAB_MAVEN_MIRROR_URL}",
+      "HASHICORP_RELEASES_URL": "${localEnv:LAB_HASHICORP_RELEASES_URL}",
+      "GITHUB_URL": "${localEnv:LAB_GITHUB_URL}",
+      "MS_PACKAGES_URL": "${localEnv:LAB_MS_PACKAGES_URL}",
+      "PIP_INDEX_URL": "${localEnv:LAB_PIP_INDEX_URL}"
+    }
+  },
+  "remoteUser": "vscode",
+  "containerEnv": {
+    "AZD_SKIP_UPDATE_CHECK": "true",
+    "NODE_EXTRA_CA_CERTS": "/etc/ssl/certs/ca-certificates.crt",
+    "REQUESTS_CA_BUNDLE": "/etc/ssl/certs/ca-certificates.crt"
+  },
+  "remoteEnv": {
+    "NPM_TOKEN": "${localEnv:NPM_TOKEN}",
+    "NPM_FEED_USER": "${localEnv:NPM_FEED_USER}",
+    "NPM_FEED_PASSWORD_BASE64": "${localEnv:NPM_FEED_PASSWORD_BASE64}",
+    "NPM_CAFILE": "${localEnv:NPM_CAFILE}",
+    "MAVEN_FEED_USER": "${localEnv:MAVEN_FEED_USER}",
+    "MAVEN_FEED_TOKEN": "${localEnv:MAVEN_FEED_TOKEN}"
+  }
+}

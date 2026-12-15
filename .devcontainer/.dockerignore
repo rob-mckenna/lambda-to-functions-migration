@@ -1,0 +1,13 @@
+# The build context is this folder. Send only what the Dockerfile uses, so nothing else (keys, secrets, local
+# notes) can reach the builder or a build step.
+*
+!toolchain.env
+!install-toolchain.sh
+!feed-guards.sh
+!extra-ca-guards.sh
+!checkov-requirements.txt
+
+# extra-ca/ is deliberately not re-included: its raw files must never be a build context or cache input. The optional
+# corporate CA reaches the build only as a BuildKit secret made by prepare-extra-ca.sh.
+extra-ca
+extra-ca/**
