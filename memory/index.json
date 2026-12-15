@@ -258,5 +258,15 @@
     "status": "active",
     "createdAt": "2026-12-15T02:14:15.251Z",
     "updatedAt": "2026-12-15T02:14:15.251Z"
+  },
+  {
+    "id": "29a0525f-b0e9-4824-9c15-fc363956f55e",
+    "class": "DECISION",
+    "loadGuidance": "ALWAYS",
+    "title": "Q22–Q26: PR #65/#66/#68 review outcomes and dev container choices",
+    "path": ".squad\\decisions\\inbox\\rob-mckenna-via-copilot-q22-q26-pr-65-66-68-review-outcomes-and-dev-container-choices-29a0525f.md",
+    "status": "active",
+    "createdAt": "2026-12-15T03:35:17.646Z",
+    "updatedAt": "2026-12-15T03:35:17.646Z"
   }
 ]
