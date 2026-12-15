@@ -1,0 +1,768 @@
+#!/usr/bin/env node
+'use strict';
+
+// check-agnostic: fails on customer-specific or sensitive-looking content (guardrail 1, N-06).
+// Node.js built-ins only. Never prints denylist terms, matched text or line text.
+// Exit codes: 0 clean, 1 violations found, 2 usage / configuration / I/O error.
+
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const { domainToASCII } = require('node:url');
+
+const DEFAULT_ALLOWLIST_PATH = path.join(__dirname, 'check-agnostic.allowlist.json');
+const DEFAULT_DENYLIST_ENV = 'LAB_DENYLIST';
+const DENYLIST_FILE_ENV = 'LAB_DENYLIST_FILE';
+const MAX_CROSS_LINE_SPAN = 8;
+const SOURCE_KINDS = ['file', 'commit', 'path'];
+
+// N-06: Squad's own skills and templates are skipped on this repository (not the lab's own skills).
+const SQUAD_SKILL_NAMES = [
+  'agent-collaboration',
+  'coordinator-init-mode',
+  'coordinator-response-mode',
+  'coordinator-source-of-truth',
+  'cross-squad',
+  'cross-squad-communication',
+  'error-recovery',
+  'git-workflow',
+  'iterative-retrieval',
+  'reflect',
+  'reviewer-protocol',
+  'secret-handling',
+  'session-recovery',
+  'squad',
+  'squad-conventions',
+  'squad-help',
+  'squad-version-check',
+  'test-discipline',
+  'tiered-memory',
+];
+const SKIPPED_PREFIXES = ['.squad/', ...SQUAD_SKILL_NAMES.map((name) => `.github/skills/${name}/`)];
+
+// Q15: the exact ten built-in Azure role and policy definition IDs approved by the product owner.
+// The allowlist file must list exactly these (id, name, kind, source); anything else is a load error.
+const APPROVED_BUILT_INS = [
+  { id: 'f58310d9-a9f6-439a-9e8d-f62e7b41a168', name: 'Role Based Access Control Administrator', kind: 'role', source: 'https://learn.microsoft.com/azure/role-based-access-control/built-in-roles/privileged#role-based-access-control-administrator' },
+  { id: 'b7e6dc6d-f1e8-4753-8033-0f276bb0955b', name: 'Storage Blob Data Owner', kind: 'role', source: 'https://learn.microsoft.com/azure/role-based-access-control/built-in-roles/storage#storage-blob-data-owner' },
+  { id: '0a9a7e1f-b9d0-4cc4-a60d-0319b160aaa3', name: 'Storage Table Data Contributor', kind: 'role', source: 'https://learn.microsoft.com/azure/role-based-access-control/built-in-roles/storage#storage-table-data-contributor' },
+  { id: 'ba92f5b4-2d11-453d-a403-e96b0029c9fe', name: 'Storage Blob Data Contributor', kind: 'role', source: 'https://learn.microsoft.com/azure/role-based-access-control/built-in-roles/storage#storage-blob-data-contributor' },
+  { id: '2a2b9908-6ea1-4ae2-8e65-a410df84e7d1', name: 'Storage Blob Data Reader', kind: 'role', source: 'https://learn.microsoft.com/azure/role-based-access-control/built-in-roles/storage#storage-blob-data-reader' },
+  { id: '4633458b-17de-408a-b874-0445c86b69e6', name: 'Key Vault Secrets User', kind: 'role', source: 'https://learn.microsoft.com/azure/role-based-access-control/built-in-roles/security#key-vault-secrets-user' },
+  { id: '3913510d-42f4-4e42-8a64-420c390055eb', name: 'Monitoring Metrics Publisher', kind: 'role', source: 'https://learn.microsoft.com/azure/role-based-access-control/built-in-roles/monitor#monitoring-metrics-publisher' },
+  { id: '8c6a50c6-9ffd-4ae7-986f-5fa6111f9a54', name: 'Storage accounts should prevent shared key access', kind: 'policy', source: 'https://learn.microsoft.com/azure/storage/common/policy-reference' },
+  { id: 'b2982f36-99f2-4db5-8eff-283140c09693', name: 'Storage accounts should disable public network access', kind: 'policy', source: 'https://learn.microsoft.com/azure/storage/common/policy-reference' },
+  { id: '12d4fa5e-1f9f-4c21-97a9-b99b3c6611b5', name: 'Azure Key Vault should use RBAC permission model', kind: 'policy', source: 'https://learn.microsoft.com/azure/key-vault/policy-reference' },
+];
+
+// Every quantifier below is bounded (protocol limits: email local part 64, DNS label 63, domain 253),
+// so scanning one line is linear in its length even for a hostile single-line file.
+const INTERNAL_SUFFIXES = 'internal|corp|local|lan|home|intra|private';
+const HOST_LABELS = '(?:[a-z0-9-]{1,63}\\.){1,16}';
+// Host-like context is required (URL, user@host, host:port, host/path), or a bare name (two or more
+// labels) with an unambiguous suffix. Syntax-aware exclusions for the bare form: a JS property access
+// (the token is followed by `(`, `[` or `.name`, or starts with `this.`). A Java qualified name in a
+// `package`/`import` statement is exempted separately (see isJavaQualifiedName).
+const INTERNAL_HOST_REGEX = new RegExp(
+  `(?:\\/\\/|@)${HOST_LABELS}(?:${INTERNAL_SUFFIXES})(?![\\w-])` +
+    `|(?<![\\w.@-])${HOST_LABELS}(?:${INTERNAL_SUFFIXES})(?=:\\d{1,5}(?!\\d)|\\/)` +
+    `|(?<![\\w.@/$-])(?!this\\.)${HOST_LABELS}(?:corp|lan|intra)(?![\\w$-]|\\.[\\w$]|[(\\[])`,
+  'gi',
+);
+
+// Exact qualified-name token of a Java `package` / `import` statement: dotted identifier(s) ending in `;`.
+// Anything else on the line (URLs, string literals, trailing comments) is still scanned.
+const JAVA_QUALIFIED_NAME_REGEX = /^[ \t]{0,64}(?:package|import)[ \t]{1,16}(?:static[ \t]{1,16})?([\w$]{1,128}(?:\.[\w$]{1,128}){0,32}(?:\.\*)?)[ \t]{0,16};/di;
+
+function isJavaQualifiedName(line, start, end) {
+  const statement = JAVA_QUALIFIED_NAME_REGEX.exec(line);
+  if (!statement) return false;
+  const [nameStart, nameEnd] = statement.indices[1];
+  return start >= nameStart && end <= nameEnd;
+}
+
+// The email domain candidate is deliberately broad: any run of labels (1-63 characters, 2-127 labels)
+// that contains no delimiter. Which characters are valid, including context-dependent IDNA punctuation
+// (U+00B7, Hebrew geresh/gershayim, Katakana middle dot), is decided by domainToASCII(), not by the regex.
+// Labels exclude '.', so the label/dot structure is unambiguous and matching stays linear.
+const EMAIL_LABEL_CHAR = '[^\\s\\p{Z}\\p{Cc}.@<>()\\[\\]{}"\'`,;:\\\\/|?#*=&!%^~$+\\u3001\\u2018\\u2019\\u201c\\u201d\\u00ab\\u00bb]';
+const EMAIL_REGEX = new RegExp(
+  `[\\p{L}\\p{M}\\p{N}._%+-]{1,64}@(?:${EMAIL_LABEL_CHAR}{1,63}\\.){1,126}${EMAIL_LABEL_CHAR}{2,63}(?!${EMAIL_LABEL_CHAR})`,
+  'giu',
+);
+const ASCII_DOMAIN_LABEL = /^[a-z0-9-]{1,63}$/;
+const ASCII_TLD = /^(?:xn--[a-z0-9-]{1,59}|[a-z]{2,63})$/;
+
+// An email candidate is flagged only when its domain converts through IDNA/punycode to a plausible
+// ASCII domain (labels 1-63 of letters, digits and hyphens, total at most 253, at least two labels,
+// alphabetic or punycode TLD).
+function isPlausibleEmailDomain(candidate) {
+  const ascii = domainToASCII(candidate.slice(candidate.indexOf('@') + 1));
+  if (ascii.length === 0 || ascii.length > 253) return false;
+  const labels = ascii.split('.');
+  return labels.length >= 2 && ASCII_TLD.test(labels[labels.length - 1]) && labels.every((label) => ASCII_DOMAIN_LABEL.test(label));
+}
+
+// `accept(match, line)` runs after the regex matches; returning false drops the candidate.
+const GENERIC_RULES = [
+  { id: 'email-address', regex: EMAIL_REGEX, accept: (match) => isPlausibleEmailDomain(match[0]) },
+  { id: 'guid', regex: /(?<![0-9a-f])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![0-9a-f])/gi },
+  { id: 'sharepoint-host', regex: /(?:https?:\/\/)?[A-Z0-9-]{1,63}\.sharepoint\.com\b/gi },
+  { id: 'internal-host', regex: INTERNAL_HOST_REGEX, accept: (match, line) => !isJavaQualifiedName(line, match.index, match.index + match[0].length) },
+  { id: 'aws-account-id', regex: /(?<![\w.])(?<![0-9a-f]{4}-)\d{12}(?!\w|\.\d)/gi },
+  { id: 'aws-arn', regex: /(?<!\w)arn:aws[a-z-]{0,20}:[a-z0-9-]{1,63}:[a-z0-9-]{0,63}:\d{12}:/gi },
+  { id: 'aws-access-key-id', regex: /(?<![A-Z0-9])(?:AKIA|ASIA|AGPA|AIDA|AROA|ANPA|ANVA|AIPA)[A-Z0-9]{16}(?![A-Z0-9])/g },
+  { id: 'aws-secret-access-key', regex: /aws_?secret_?access_?key["'\s:=]{1,16}[A-Za-z0-9/+=]{40}(?![A-Za-z0-9/+=])/gi },
+  { id: 'azure-credential', regex: /(?:AccountKey|SharedAccessKey|SharedAccessSignature)\s{0,16}=\s{0,16}[A-Za-z0-9+/%=_-]{16,512}/gi },
+  { id: 'sas-signature', regex: /[?&]sig=[A-Za-z0-9%+/=]{20,512}/gi },
+  { id: 'private-key-block', regex: /-----BEGIN (?:[A-Z]{1,20} ){0,5}PRIVATE KEY-----/g },
+  { id: 'github-token', regex: /\b(?:gh[pousr]_[A-Za-z0-9]{30,255}|github_pat_[A-Za-z0-9_]{30,255})/g },
+];
+const GENERIC_RULE_IDS = new Set(GENERIC_RULES.map((rule) => rule.id));
+
+function printHelp() {
+  process.stdout.write(
+    [
+      'Usage: node scripts/check-agnostic [options] [path]',
+      '',
+      'Scans the files tracked by git (git ls-files; the directory tree outside a git repository),',
+      'optionally commit messages, for customer-specific or sensitive-looking content.',
+      '',
+      'Options:',
+      '  --allowlist <path>       Allowlist JSON file (default: scripts/check-agnostic.allowlist.json)',
+      `  --denylist-env <name>    Environment variable holding denylist terms (default: ${DEFAULT_DENYLIST_ENV})`,
+      `  --denylist-file <path>   Local-only: also read terms from a file outside the scanned repository (or ${DENYLIST_FILE_ENV})`,
+      '  --require-denylist       Exit 2 when no denylist is provided (main-repo CI; forks and the participant',
+      '                           edition omit it and get a warning instead)',
+      '  --participant-edition    Scan everything: no N-06 skips',
+      '  --commit-messages        Also scan commit message bodies',
+      '  --commit-range <a..b>    Commits to scan (implies --commit-messages). Default: origin/<GITHUB_BASE_REF or main>..HEAD.',
+      '                           CI must check out full history (fetch-depth: 0). Full history is never scanned by default.',
+      '  --help                   Show this help',
+      '',
+      'Denylist terms are separated by commas or newlines; lines starting with # are comments.',
+      'A missing denylist skips only the denylist rule (warning); generic rules still run.',
+      'A denylist that is set but has no usable terms is an error (exit 2).',
+      'Exit codes: 0 clean, 1 violations, 2 usage/configuration/I-O error.',
+      '',
+    ].join('\n'),
+  );
+}
+
+function parseArgs(argv) {
+  const options = {
+    targetPath: process.cwd(),
+    allowlistPath: DEFAULT_ALLOWLIST_PATH,
+    denylistFile: process.env[DENYLIST_FILE_ENV] || '',
+    denylistEnv: DEFAULT_DENYLIST_ENV,
+    requireDenylist: false,
+    participantEdition: false,
+    commitMessages: false,
+    commitRange: '',
+    help: false,
+  };
+
+  const positional = [];
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--help' || arg === '-h') {
+      options.help = true;
+    } else if (arg === '--participant-edition') {
+      options.participantEdition = true;
+    } else if (arg === '--commit-messages') {
+      options.commitMessages = true;
+    } else if (arg === '--require-denylist') {
+      options.requireDenylist = true;
+    } else if (['--allowlist', '--denylist-file', '--denylist-env', '--commit-range'].includes(arg)) {
+      const value = argv[i + 1];
+      if (!value) throw new Error(`Missing value for ${arg}`);
+      i += 1;
+      if (arg === '--allowlist') options.allowlistPath = value;
+      if (arg === '--denylist-file') options.denylistFile = value;
+      if (arg === '--denylist-env') options.denylistEnv = value;
+      if (arg === '--commit-range') {
+        options.commitRange = value;
+        options.commitMessages = true;
+      }
+    } else if (arg.startsWith('-')) {
+      throw new Error(`Unknown option: ${arg}`);
+    } else {
+      positional.push(arg);
+    }
+  }
+
+  if (positional.length > 1) throw new Error('Only one optional path argument is supported');
+  if (positional.length === 1) options.targetPath = positional[0];
+  return options;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Normalisation: detection copies only; source text is never modified or printed.
+// ---------------------------------------------------------------------------------------------
+
+function normalizeText(text) {
+  return text.normalize('NFKC').replace(/\p{Cf}/gu, '').replace(/\u3002/g, '.');
+}
+
+// Case-, accent-, width- and zero-width-insensitive form used for denylist comparison.
+function foldText(text) {
+  return text
+    .normalize('NFKD')
+    .replace(/[\p{M}\p{Cf}]/gu, '')
+    .replace(/\u3002/g, '.')
+    .toLowerCase()
+    .normalize('NFKC');
+}
+
+function compactText(text) {
+  return foldText(text).replace(/[^\p{L}\p{N}]/gu, '');
+}
+
+function splitLines(text) {
+  return text.split(/\r\n|[\n\r\u2028\u2029]/);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Allowlist
+// ---------------------------------------------------------------------------------------------
+
+const GUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const BUILT_IN_KEYS = new Set(['id', 'name', 'kind', 'source']);
+const ENTRY_KEYS = new Set(['id', 'description', 'ruleId', 'sourceKind', 'matchRegex', 'matchFlags', 'pathRegex', 'pathFlags', 'lineRegex', 'lineFlags']);
+
+// Every allowlist regex is implicitly a full match (^(?:...)$), so an entry can never be unanchored.
+function compileFullMatch(source, flags, where) {
+  if (typeof source !== 'string' || source.length === 0) throw new Error(`${where}: regex must be a non-empty string`);
+  if (flags !== undefined && flags !== '' && flags !== 'i') throw new Error(`${where}: flags must be "" or "i"`);
+  try {
+    return new RegExp(`^(?:${source})$`, flags || '');
+  } catch (error) {
+    throw new Error(`${where}: invalid regex (${error.message})`);
+  }
+}
+
+function loadAllowlist(allowlistPath) {
+  const fullPath = path.resolve(allowlistPath);
+  let parsed;
+  try {
+    parsed = JSON.parse(fs.readFileSync(fullPath, 'utf8'));
+  } catch (error) {
+    throw new Error(`Cannot read allowlist: ${error.message}`);
+  }
+  if (!parsed || parsed.version !== 2 || !Array.isArray(parsed.rules)) {
+    throw new Error('Allowlist must be an object with "version": 2 and a "rules" array');
+  }
+
+  const entries = parsed.rules.map((entry, index) => {
+    const where = `Allowlist rule #${index + 1}`;
+    if (!entry || typeof entry !== 'object') throw new Error(`${where} must be an object`);
+    for (const key of Object.keys(entry)) {
+      if (!ENTRY_KEYS.has(key)) throw new Error(`${where} has unknown key "${key}"`);
+    }
+    if (typeof entry.id !== 'string' || entry.id.length === 0) throw new Error(`${where} needs an "id"`);
+    if (typeof entry.ruleId !== 'string' || entry.ruleId.length === 0) {
+      throw new Error(`${where} (${entry.id}) needs a "ruleId"; whole-file and all-rule entries are not allowed`);
+    }
+    if (!GENERIC_RULE_IDS.has(entry.ruleId)) {
+      throw new Error(`${where} (${entry.id}) ruleId "${entry.ruleId}" is not an allowlistable generic rule (denylist rules can never be allowlisted)`);
+    }
+    if (!entry.matchRegex) throw new Error(`${where} (${entry.id}) needs a "matchRegex"`);
+    const sourceKind = entry.sourceKind === undefined ? 'file' : entry.sourceKind;
+    if (!SOURCE_KINDS.includes(sourceKind)) throw new Error(`${where} (${entry.id}) has an invalid sourceKind`);
+    return {
+      id: entry.id,
+      ruleId: entry.ruleId,
+      sourceKind,
+      matchRegex: compileFullMatch(entry.matchRegex, entry.matchFlags, `${where} matchRegex`),
+      pathRegex: entry.pathRegex ? compileFullMatch(entry.pathRegex, entry.pathFlags, `${where} pathRegex`) : null,
+      lineRegex: entry.lineRegex ? compileFullMatch(entry.lineRegex, entry.lineFlags, `${where} lineRegex`) : null,
+    };
+  });
+
+  // Q15: the file must list exactly the ten approved built-in definitions; it cannot extend them.
+  if (!Array.isArray(parsed.builtInIds)) {
+    throw new Error(`Allowlist "builtInIds" must list exactly the ${APPROVED_BUILT_INS.length} approved built-in definitions (Q15)`);
+  }
+  const listed = new Map();
+  for (const [index, item] of parsed.builtInIds.entries()) {
+    const where = `Allowlist builtInIds #${index + 1}`;
+    if (!item || typeof item !== 'object' || typeof item.id !== 'string' || !GUID_PATTERN.test(item.id)) throw new Error(`${where} needs a GUID "id"`);
+    for (const key of Object.keys(item)) {
+      if (!BUILT_IN_KEYS.has(key)) throw new Error(`${where} has unknown key "${key}"`);
+    }
+    const id = item.id.toLowerCase();
+    if (listed.has(id)) throw new Error(`${where} duplicates another entry`);
+    listed.set(id, item);
+  }
+  for (const approved of APPROVED_BUILT_INS) {
+    const item = listed.get(approved.id);
+    if (!item) throw new Error(`Allowlist "builtInIds" is missing an approved built-in definition (${approved.name}); the approved set is fixed by Q15`);
+    for (const field of ['name', 'kind', 'source']) {
+      if (item[field] !== approved[field]) throw new Error(`Allowlist "builtInIds" entry for ${approved.name} has a different "${field}" than the approved Q15 mapping`);
+    }
+  }
+  if (listed.size !== APPROVED_BUILT_INS.length) {
+    throw new Error(`Allowlist "builtInIds" has entries outside the ${APPROVED_BUILT_INS.length} approved built-in definitions (Q15); additions need a product-owner decision`);
+  }
+  const builtInIds = new Set(APPROVED_BUILT_INS.map((approved) => approved.id));
+
+  const binaryFiles = new Map();
+  for (const [index, item] of (parsed.binaryFiles || []).entries()) {
+    const where = `Allowlist binaryFiles #${index + 1}`;
+    if (!item || typeof item.path !== 'string' || !/^[0-9a-f]{64}$/i.test(item.sha256 || '') || typeof item.reason !== 'string' || !item.reason.trim()) {
+      throw new Error(`${where} needs "path", "sha256" and "reason"`);
+    }
+    binaryFiles.set(item.path, item.sha256.toLowerCase());
+  }
+
+  return { entries, builtInIds, binaryFiles };
+}
+
+function isAllowed(finding, entries) {
+  return entries.some((entry) => {
+    if (entry.ruleId !== finding.ruleId || entry.sourceKind !== finding.sourceKind) return false;
+    if (entry.pathRegex && !(finding.sourceKind === 'file' && entry.pathRegex.test(finding.sourceId))) return false;
+    if (entry.lineRegex && !entry.lineRegex.test(finding.lineText)) return false;
+    return entry.matchRegex.test(finding.matchText);
+  });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Denylist
+// ---------------------------------------------------------------------------------------------
+
+function parseDenylistText(raw) {
+  return raw
+    .split(/\r?\n|,/)
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0 && !item.startsWith('#'));
+}
+
+function buildTerms(items) {
+  const seen = new Set();
+  const terms = [];
+  for (const item of items) {
+    const folded = foldText(item).trim();
+    if (folded.length === 0 || seen.has(folded)) continue;
+    seen.add(folded);
+    terms.push({ id: `denylist-${terms.length + 1}`, folded, compact: compactText(item) });
+  }
+  return terms;
+}
+
+function isInside(parent, child) {
+  const relative = path.relative(parent, child);
+  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
+}
+
+function realOrResolved(target) {
+  try {
+    return fs.realpathSync(target);
+  } catch {
+    return path.resolve(target);
+  }
+}
+
+function loadDenylist(options, roots) {
+  const raw = process.env[options.denylistEnv];
+  const hasEnv = raw !== undefined && raw !== '';
+  const hasFile = Boolean(options.denylistFile);
+  if (!hasEnv && !hasFile) {
+    return { terms: [], missing: true };
+  }
+
+  const items = [];
+  if (hasEnv) {
+    const parsed = parseDenylistText(raw);
+    if (buildTerms(parsed).length === 0) {
+      throw new Error(`${options.denylistEnv} is set but contains no usable terms (only whitespace, commas or comments); refusing to continue`);
+    }
+    items.push(...parsed);
+  }
+  if (hasFile) {
+    const filePath = realOrResolved(options.denylistFile);
+    if (roots.some((root) => isInside(root, filePath))) {
+      throw new Error('The denylist file must be outside the scanned repository (it is local-only and must never be committed)');
+    }
+    let text;
+    try {
+      text = fs.readFileSync(filePath, 'utf8');
+    } catch (error) {
+      throw new Error(`Cannot read denylist file: ${error.code || error.message}`);
+    }
+    const parsed = parseDenylistText(text);
+    if (buildTerms(parsed).length === 0) {
+      throw new Error('The denylist file contains no usable terms; refusing to continue');
+    }
+    items.push(...parsed);
+  }
+  return { terms: buildTerms(items), missing: false };
+}
+
+function touchesDenylist(text, terms) {
+  if (terms.length === 0) return false;
+  const folded = foldText(text);
+  const compact = compactText(text);
+  return terms.some((term) => folded.includes(term.folded) || (term.compact.length > 0 && compact.includes(term.compact)));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Scanning
+// ---------------------------------------------------------------------------------------------
+
+function newFinding(source, ruleId, locator, extra) {
+  return {
+    sourceKind: source.sourceKind,
+    sourceId: source.sourceId,
+    displayId: source.displayId || source.sourceId,
+    locator,
+    ruleId,
+    ...extra,
+  };
+}
+
+function scanText(source, ctx) {
+  const findings = [];
+  const seenDeny = new Set();
+  const isPath = source.sourceKind === 'path';
+  const lines = splitLines(source.text);
+
+  lines.forEach((line, index) => {
+    const lineNumber = index + 1;
+    const locator = isPath ? 'name' : lineNumber;
+    const normalized = normalizeText(line);
+
+    for (const rule of GENERIC_RULES) {
+      rule.regex.lastIndex = 0;
+      let match = rule.regex.exec(normalized);
+      while (match) {
+        const matchText = match[0];
+        const builtIn = rule.id === 'guid' && ctx.allowlist.builtInIds.has(matchText.toLowerCase());
+        const finding = newFinding(source, rule.id, locator, { lineText: normalized, matchText });
+        const accepted = !rule.accept || rule.accept(match, normalized);
+        if (accepted && !builtIn && !isAllowed(finding, ctx.allowlist.entries)) findings.push(finding);
+        if (matchText.length === 0) break;
+        // An email candidate's domain can hold the local part of the next address (two addresses written
+        // back to back), so resume right after its '@' instead of at its end.
+        if (rule.id === 'email-address') rule.regex.lastIndex = match.index + matchText.indexOf('@') + 1;
+        match = rule.regex.exec(normalized);
+      }
+    }
+
+    if (ctx.terms.length > 0) {
+      const folded = foldText(line);
+      for (const term of ctx.terms) {
+        if (folded.includes(term.folded)) {
+          seenDeny.add(`${term.id}:${lineNumber}`);
+          findings.push(newFinding(source, term.id, locator, { lineText: '', matchText: '' }));
+        }
+      }
+    }
+  });
+
+  // Terms with separators removed or moved ("Foo Bar" as "Foo-Bar", or split across line breaks):
+  // compare words concatenated, but only when the match starts and ends on word boundaries, so a
+  // short term cannot match the tail of one word plus the head of another ("in" + "telemetry").
+  if (ctx.terms.length > 0) {
+    const words = [];
+    const pieces = [];
+    let length = 0;
+    lines.forEach((line, lineIndex) => {
+      for (const word of foldText(line).matchAll(/[\p{L}\p{N}]+/gu)) {
+        words.push({ start: length, end: length + word[0].length, line: lineIndex });
+        pieces.push(word[0]);
+        length += word[0].length;
+      }
+    });
+    const joined = pieces.join('');
+    const wordAt = new Int32Array(joined.length);
+    words.forEach((word, index) => wordAt.fill(index, word.start, word.end));
+
+    for (const term of ctx.terms) {
+      if (term.compact.length === 0) continue;
+      let at = joined.indexOf(term.compact);
+      while (at !== -1) {
+        const first = words[wordAt[at]];
+        const last = words[wordAt[at + term.compact.length - 1]];
+        const key = `${term.id}:${first.line + 1}`;
+        if (first.start === at && last.end === at + term.compact.length && last.line - first.line <= MAX_CROSS_LINE_SPAN && !seenDeny.has(key)) {
+          seenDeny.add(key);
+          findings.push(newFinding(source, term.id, isPath ? 'name' : first.line + 1, { lineText: '', matchText: '' }));
+        }
+        at = joined.indexOf(term.compact, at + 1);
+      }
+    }
+  }
+  return findings;
+}
+
+const UTF8 = new TextDecoder('utf-8', { fatal: true });
+const UTF16LE = new TextDecoder('utf-16le', { fatal: true });
+
+// Known binary formats are rejected by extension or magic bytes even when the content looks like text
+// (an ASCII PDF has no NUL bytes). A reviewed binary can still be pinned by path and sha256.
+const BINARY_EXTENSIONS = new Set([
+  'pdf', 'png', 'jpg', 'jpeg', 'gif', 'bmp', 'ico', 'tif', 'tiff', 'webp', 'heic', 'psd',
+  'zip', 'jar', 'war', 'ear', 'gz', 'tgz', 'bz2', 'xz', '7z', 'rar', 'tar', 'zst', 'cab', 'whl', 'nupkg',
+  'doc', 'docx', 'docm', 'dot', 'dotx', 'xls', 'xlsx', 'xlsm', 'xlsb', 'ppt', 'pptx', 'pptm', 'odt', 'ods', 'odp', 'vsd', 'vsdx', 'msg', 'pst', 'one',
+  'exe', 'dll', 'so', 'dylib', 'class', 'pyc', 'bin', 'wasm', 'sqlite', 'mdb', 'accdb', 'iso', 'dmg', 'vhd', 'vhdx',
+  'mp3', 'mp4', 'mov', 'avi', 'mkv', 'wav', 'flac', 'ogg', 'webm', 'ttf', 'otf', 'woff', 'woff2', 'eot',
+]);
+const MAGIC_PREFIXES = [
+  '%PDF-', '\x89PNG\r\n\x1a\n', '\xff\xd8\xff', 'GIF87a', 'GIF89a', 'PK\x03\x04', 'PK\x05\x06', 'PK\x07\x08',
+  '\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1', '\x1f\x8b\x08', '7z\xbc\xaf\x27\x1c', 'Rar!\x1a\x07', '\xfd7zXZ\x00',
+  'II*\x00', 'MM\x00*', '\x7fELF', 'SQLite format 3\x00', 'OggS', 'fLaC', 'wOFF', 'wOF2',
+].map((prefix) => Buffer.from(prefix, 'latin1'));
+
+function isKnownBinary(relativePath, buffer) {
+  const dot = relativePath.lastIndexOf('.');
+  if (dot > relativePath.lastIndexOf('/') && BINARY_EXTENSIONS.has(relativePath.slice(dot + 1).toLowerCase())) return true;
+  if (MAGIC_PREFIXES.some((magic) => buffer.subarray(0, magic.length).equals(magic))) return true;
+  const riff = buffer.length >= 12 && buffer.subarray(0, 4).toString('latin1') === 'RIFF';
+  if (riff && ['WEBP', 'WAVE', 'AVI '].includes(buffer.subarray(8, 12).toString('latin1'))) return true;
+  return buffer.length >= 262 && buffer.subarray(257, 262).toString('latin1') === 'ustar';
+}
+
+// Returns { text } or { ruleId } naming why the content cannot be inspected as text.
+function decodeText(relativePath, buffer) {
+  if (isKnownBinary(relativePath, buffer)) return { ruleId: 'binary-file' };
+  try {
+    if (buffer.length >= 2 && buffer[0] === 0xff && buffer[1] === 0xfe) {
+      return { text: UTF16LE.decode(buffer.subarray(2)) };
+    }
+    if (buffer.length >= 2 && buffer[0] === 0xfe && buffer[1] === 0xff) {
+      if ((buffer.length - 2) % 2 !== 0) return { ruleId: 'invalid-text-encoding' };
+      return { text: UTF16LE.decode(Buffer.from(buffer.subarray(2)).swap16()) };
+    }
+    if (buffer.includes(0)) return { ruleId: 'binary-file' };
+    return { text: UTF8.decode(buffer) };
+  } catch {
+    return { ruleId: 'invalid-text-encoding' };
+  }
+}
+
+function shouldSkip(relativePath, participantEdition) {
+  if (relativePath === '.git' || relativePath.startsWith('.git/')) return true;
+  if (participantEdition) return false;
+  return SKIPPED_PREFIXES.some((prefix) => relativePath.startsWith(prefix));
+}
+
+function childEnv(denylistEnv) {
+  const env = { ...process.env };
+  for (const name of [denylistEnv, DEFAULT_DENYLIST_ENV, DENYLIST_FILE_ENV]) delete env[name];
+  return env;
+}
+
+function runGit(root, args, denylistEnv) {
+  return spawnSync('git', args, { cwd: root, encoding: 'utf8', env: childEnv(denylistEnv), maxBuffer: 256 * 1024 * 1024 });
+}
+
+function listWalk(root) {
+  const entries = [];
+  const queue = [''];
+  while (queue.length > 0) {
+    const relDir = queue.pop();
+    for (const entry of fs.readdirSync(path.join(root, relDir), { withFileTypes: true })) {
+      const rel = relDir ? `${relDir}/${entry.name}` : entry.name;
+      if (entry.name === '.git') continue;
+      if (entry.isDirectory()) queue.push(rel);
+      else entries.push({ rel, mode: entry.isSymbolicLink() ? '120000' : '100644' });
+    }
+  }
+  return entries.sort((a, b) => (a.rel < b.rel ? -1 : 1));
+}
+
+function listFiles(root, denylistEnv) {
+  const result = runGit(root, ['-c', 'core.quotepath=off', 'ls-files', '-s', '-z'], denylistEnv);
+  if (result.error || result.status !== 0) {
+    return { method: 'filesystem walk (not a git repository)', entries: listWalk(root), gitRoot: '' };
+  }
+  const seen = new Set();
+  const entries = [];
+  for (const record of result.stdout.split('\0')) {
+    const tab = record.indexOf('\t');
+    if (tab === -1) continue;
+    const mode = record.slice(0, record.indexOf(' '));
+    const rel = record.slice(tab + 1);
+    if (seen.has(rel)) continue;
+    seen.add(rel);
+    entries.push({ rel, mode });
+  }
+  const top = runGit(root, ['rev-parse', '--show-toplevel'], denylistEnv);
+  return { method: 'git ls-files', entries, gitRoot: top.status === 0 ? realOrResolved(top.stdout.trim()) : '' };
+}
+
+function scanFiles(root, listing, ctx, participantEdition) {
+  const findings = [];
+  let scanned = 0;
+  const ordinal = new Map(listing.entries.map((entry, index) => [entry.rel, index + 1]));
+
+  for (const entry of listing.entries) {
+    if (shouldSkip(entry.rel, participantEdition)) continue;
+    scanned += 1;
+    const redact = touchesDenylist(entry.rel, ctx.terms);
+    const displayId = redact ? `[redacted-path #${ordinal.get(entry.rel)}]` : entry.rel;
+    const fileSource = { sourceKind: 'file', sourceId: entry.rel, displayId };
+    const unsupported = (ruleId) => findings.push(newFinding(fileSource, ruleId, 'file', {}));
+
+    findings.push(...scanText({ sourceKind: 'path', sourceId: entry.rel, displayId, text: entry.rel }, ctx));
+
+    if (entry.mode === '120000') {
+      unsupported('symlink');
+      continue;
+    }
+    if (entry.mode === '160000') {
+      unsupported('submodule');
+      continue;
+    }
+
+    const full = path.join(root, ...entry.rel.split('/'));
+    let stat;
+    try {
+      stat = fs.lstatSync(full);
+    } catch {
+      unsupported('unreadable-file');
+      continue;
+    }
+    if (stat.isSymbolicLink()) {
+      unsupported('symlink');
+      continue;
+    }
+    if (!stat.isFile()) {
+      unsupported('unreadable-file');
+      continue;
+    }
+
+    let buffer;
+    try {
+      buffer = fs.readFileSync(full);
+    } catch {
+      unsupported('unreadable-file');
+      continue;
+    }
+    const decoded = decodeText(entry.rel, buffer);
+    if (decoded.ruleId) {
+      const pinned = ctx.allowlist.binaryFiles.get(entry.rel);
+      if (pinned !== crypto.createHash('sha256').update(buffer).digest('hex')) unsupported(decoded.ruleId);
+      continue;
+    }
+    findings.push(...scanText({ ...fileSource, text: decoded.text }, ctx));
+  }
+  return { findings, scanned };
+}
+
+function resolveCommitRange(root, options) {
+  if (options.commitRange) {
+    const range = options.commitRange;
+    const at = range.indexOf('..');
+    if (/\s/.test(range) || range.startsWith('-') || at <= 0 || range.slice(at).startsWith('...') || range.length === at + 2) {
+      throw new Error('--commit-range must be <base>..<head>; scanning all history is not supported');
+    }
+    return range;
+  }
+  const base = `origin/${process.env.GITHUB_BASE_REF || 'main'}`;
+  const check = runGit(root, ['rev-parse', '--verify', '--quiet', `${base}^{commit}`], options.denylistEnv);
+  if (check.status !== 0) {
+    throw new Error(`No --commit-range given and default base ${base} was not found; pass --commit-range <base>..<head> (CI needs fetch-depth: 0)`);
+  }
+  return `${base}..HEAD`;
+}
+
+function getCommitMessages(root, range, denylistEnv) {
+  // NUL cannot occur in a commit message, so it is the only safe delimiter: the output alternates
+  // SHA, message, SHA, message, ... (with -z, git adds a NUL between commits).
+  const result = runGit(root, ['--no-pager', 'log', '-z', '--no-color', '--format=%H%x00%B', range], denylistEnv);
+  if (result.status !== 0) {
+    throw new Error(`Unable to read commit messages: ${(result.stderr || '').trim() || `git exited ${result.status}`}`);
+  }
+  const fields = result.stdout.split('\0');
+  if (fields.length % 2 === 1 && fields[fields.length - 1] === '') fields.pop();
+  if (fields.length % 2 !== 0) throw new Error('Unable to parse commit messages: unexpected git log output');
+  const commits = [];
+  for (let i = 0; i < fields.length; i += 2) {
+    if (!/^[0-9a-f]{40,64}$/.test(fields[i])) throw new Error('Unable to parse commit messages: unexpected git log output');
+    commits.push({ sha: fields[i], body: fields[i + 1] });
+  }
+  return commits;
+}
+
+function scanCommitMessages(root, range, ctx, denylistEnv) {
+  const findings = [];
+  const commits = getCommitMessages(root, range, denylistEnv);
+  for (const commit of commits) {
+    const sourceId = `commit:${commit.sha.slice(0, 12)}`;
+    findings.push(...scanText({ sourceKind: 'commit', sourceId, text: commit.body }, ctx));
+  }
+  return { findings, count: commits.length };
+}
+
+function summarize(findings, info) {
+  const lines = [];
+  lines.push(`check-agnostic: scanned ${info.files} file(s) via ${info.method}${info.commitRange ? `; ${info.commits} commit message(s) in ${info.commitRange}` : ''}.`);
+  if (info.denylistMissing) {
+    lines.push(`WARNING: ${info.denylistEnv} is not set - the denylist rule was SKIPPED. Generic rules still ran. Main-repo CI must pass --require-denylist.`);
+  }
+  if (findings.length === 0) {
+    lines.push('check-agnostic: no violations found.');
+    return lines.join('\n') + '\n';
+  }
+
+  const bySource = new Map();
+  for (const finding of findings) {
+    const key = `${finding.displayId}:${finding.locator}`;
+    if (!bySource.has(key)) bySource.set(key, new Set());
+    bySource.get(key).add(finding.ruleId);
+  }
+  lines.push(`check-agnostic: found ${findings.length} violation(s).`);
+  for (const key of [...bySource.keys()].sort((a, b) => a.localeCompare(b))) {
+    lines.push(` - ${key} [${[...bySource.get(key)].sort().join(', ')}]`);
+  }
+  lines.push('Note: denylist terms, matched text and denylisted paths are intentionally redacted from output.');
+  return lines.join('\n') + '\n';
+}
+
+function main() {
+  const options = parseArgs(process.argv.slice(2));
+  if (options.help) {
+    printHelp();
+    return 0;
+  }
+
+  const root = path.resolve(options.targetPath);
+  if (!fs.existsSync(root) || !fs.statSync(root).isDirectory()) {
+    throw new Error('Path is not a directory');
+  }
+
+  const allowlist = loadAllowlist(options.allowlistPath);
+  const listing = listFiles(root, options.denylistEnv);
+  const denylist = loadDenylist(options, [realOrResolved(root), listing.gitRoot].filter(Boolean));
+  if (denylist.missing && options.requireDenylist) {
+    throw new Error(`${options.denylistEnv} is not set and --require-denylist was given`);
+  }
+  if (denylist.missing && process.env.GITHUB_ACTIONS === 'true') {
+    process.stdout.write(`::warning::${options.denylistEnv} is not set; check-agnostic skipped the denylist rule\n`);
+  }
+
+  const ctx = { terms: denylist.terms, allowlist };
+  const files = scanFiles(root, listing, ctx, options.participantEdition);
+  let findings = files.findings;
+  const info = { files: files.scanned, method: listing.method, denylistMissing: denylist.missing, denylistEnv: options.denylistEnv, commitRange: '', commits: 0 };
+
+  if (options.commitMessages) {
+    info.commitRange = resolveCommitRange(root, options);
+    const commits = scanCommitMessages(root, info.commitRange, ctx, options.denylistEnv);
+    info.commits = commits.count;
+    findings = findings.concat(commits.findings);
+  }
+
+  process.stdout.write(summarize(findings, info));
+  return findings.length === 0 ? 0 : 1;
+}
+
+try {
+  process.exitCode = main();
+} catch (error) {
+  process.stderr.write(`check-agnostic: ${error.message}\n`);
+  process.exitCode = 2;
+}
