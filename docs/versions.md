@@ -100,18 +100,21 @@ Supported shell examples below: bash/zsh (macOS, Linux, Git Bash), PowerShell (P
 1. Clone the tag into a short folder outside the lab repository:
 
    **bash/zsh**
+
    ```bash
    git clone --depth 1 --branch v1.2.149 https://github.com/microsoft/azure-skills.git "$HOME/azure-skills-1.2.149"
    git -C "$HOME/azure-skills-1.2.149" rev-parse HEAD
    ```
 
    **PowerShell**
+
    ```powershell
    git clone --depth 1 --branch v1.2.149 https://github.com/microsoft/azure-skills.git "$HOME/azure-skills-1.2.149"
    git -C "$HOME/azure-skills-1.2.149" rev-parse HEAD
    ```
 
    **cmd**
+
    ```cmd
    git clone --depth 1 --branch v1.2.149 https://github.com/microsoft/azure-skills.git "%USERPROFILE%\azure-skills-1.2.149"
    git -C "%USERPROFILE%\azure-skills-1.2.149" rev-parse HEAD
@@ -123,18 +126,21 @@ Supported shell examples below: bash/zsh (macOS, Linux, Git Bash), PowerShell (P
 2. Use a clean Copilot profile and set it every time you start or resume Copilot CLI for this lab.
 
    **bash/zsh**
+
    ```bash
    export COPILOT_HOME="$HOME/.copilot-lab"
    export COPILOT_AUTO_UPDATE=false
    ```
 
    **PowerShell**
+
    ```powershell
    $env:COPILOT_HOME = "$HOME/.copilot-lab"
    $env:COPILOT_AUTO_UPDATE = "false"
    ```
 
    **cmd**
+
    ```cmd
    set "COPILOT_HOME=%USERPROFILE%\.copilot-lab"
    set "COPILOT_AUTO_UPDATE=false"
@@ -149,16 +155,19 @@ Supported shell examples below: bash/zsh (macOS, Linux, Git Bash), PowerShell (P
 3. Start or resume Copilot CLI with the pinned plugin path every time:
 
    **bash/zsh**
+
    ```bash
    copilot --plugin-dir "$HOME/azure-skills-1.2.149"
    ```
 
    **PowerShell**
+
    ```powershell
    copilot --plugin-dir "$HOME/azure-skills-1.2.149"
    ```
 
    **cmd**
+
    ```cmd
    copilot --plugin-dir "%USERPROFILE%\azure-skills-1.2.149"
    ```
@@ -166,16 +175,19 @@ Supported shell examples below: bash/zsh (macOS, Linux, Git Bash), PowerShell (P
    Resume examples (same `COPILOT_HOME`, same `--plugin-dir`):
 
    **bash/zsh**
+
    ```bash
    copilot --plugin-dir "$HOME/azure-skills-1.2.149" --resume
    ```
 
    **PowerShell**
+
    ```powershell
    copilot --plugin-dir "$HOME/azure-skills-1.2.149" --resume
    ```
 
    **cmd**
+
    ```cmd
    copilot --plugin-dir "%USERPROFILE%\azure-skills-1.2.149" --resume
    ```
@@ -212,6 +224,7 @@ copilot mcp list
 ```
 
 Installed files are under:
+
 - bash/zsh: `$COPILOT_HOME/installed-plugins/azure-skills/azure` (or `~/.copilot/...` if `COPILOT_HOME` is unset)
 - PowerShell: `$env:COPILOT_HOME\installed-plugins\azure-skills\azure` (or `$HOME\.copilot\...` if unset)
 - cmd: `%COPILOT_HOME%\installed-plugins\azure-skills\azure` (or `%USERPROFILE%\.copilot\...` if unset)

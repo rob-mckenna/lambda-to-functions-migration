@@ -18,7 +18,8 @@ it yet.
 | Microsoft Learn MCP server (`mslearn` entry in `.mcp.json`) | Remote HTTP service, `https://learn.microsoft.com/api/mcp`; it has no client version to pin | Read `.mcp.json`; the server's tools list in a session | Entry read, 2026-12-13 | [Microsoft Learn MCP](https://learn.microsoft.com/training/support/mcp) |
 | Terraform MCP server (optional, P2) | To verify (pin when it's added, §14) | Read `.mcp.json` | To verify: not added yet | [HashiCorp Terraform MCP server](https://github.com/hashicorp/terraform-mcp-server) |
 | GitHub Actions used in CI | To verify (each action pinned by commit SHA when the workflow is added) | Read `.github/workflows/` | To verify: no CI workflow yet | [GitHub Actions security hardening](https://docs.github.com/actions/security-for-github-actions/security-guides/security-hardening-for-github-actions#using-third-party-actions) |
-| Markdown lint and link-check tools | To verify (pinned when their configuration is added) | To verify | To verify: not added yet | — |
+| markdownlint CLI (`markdownlint-cli2`) | Pinned 0.24.2 in `scripts/docs-tools/package.json` and its committed `package-lock.json`; installed with `npm ci --prefix scripts/docs-tools`. Third-party build-time tooling, so guardrail 12 (built-ins only) doesn't apply to it | `node scripts/docs-check.mjs markdown` (it fails with exit 2 if the installed version differs from the pin) | markdownlint-cli2 v0.24.2 (markdownlint v0.42.2), run on 17 files with 0 issues, 2026-12-14. npm `latest` is also 0.24.2 (modified 2026-11-29), 2026-12-14 | [markdownlint-cli2](https://www.npmjs.com/package/markdownlint-cli2) |
+| Markdown link check (`scripts/docs-check.mjs`) | The in-repo script plus `scripts/link-check.config.json`. It uses the runner's system `curl`, which is not pinned; the script sets the options (retries, timeouts, no auth headers) and needs curl 7.71.0 or later for `--retry-all-errors`. npm package pages are verified with `npm view`, because npmjs.com answers 403 to curl | `node scripts/docs-check.mjs links:relative` and `node scripts/docs-check.mjs links:external` | `links:relative` passed on 17 files; `links:external` checked 63 URLs: 63 ok, 0 failed, 0 skipped. Run with curl 8.23.0, Node 26.13.0 and npm 11.20.0, 2026-12-14 | [curl `--retry-all-errors`](https://curl.se/docs/manpage.html#--retry-all-errors) |
 
 ## Azure Skills plugin pin in build sessions
 
@@ -47,6 +48,7 @@ the Azure Skills `v1.2.149` release does not publish a copyable digest-pinned in
 one-click install link is marketplace-based.
 
 Decision and ownership:
+
 - Keep `--plugin-dir` as the primary pinned route for now.
 - Follow-up owner: `functions-migration-engineer` in M3-02 (re-check there and in M8 re-verification).
 - If Azure Skills publishes a digest-pinned command, promote `--from-github` to primary and keep `--plugin-dir` as

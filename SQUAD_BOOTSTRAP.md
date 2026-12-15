@@ -23,11 +23,11 @@
 **Primary sources** (verify before relying on them; they change):
 
 - Microsoft Learn — Migrate AWS Lambda workloads to Azure Functions:
-  https://learn.microsoft.com/en-us/azure/azure-functions/migration/migrate-aws-lambda-to-azure-functions
-- Azure Skills plugin: https://github.com/microsoft/azure-skills (`skills/azure-cloud-migrate`, `skills/azure-prepare`)
-- Flex Consumption plan: https://learn.microsoft.com/en-us/azure/azure-functions/flex-consumption-plan
-- Azure Functions networking options: https://learn.microsoft.com/en-us/azure/azure-functions/functions-networking-options
-- Squad documentation: https://github.github.com/squad/
+  <https://learn.microsoft.com/en-us/azure/azure-functions/migration/migrate-aws-lambda-to-azure-functions>
+- Azure Skills plugin: <https://github.com/microsoft/azure-skills> (`skills/azure-cloud-migrate`, `skills/azure-prepare`)
+- Flex Consumption plan: <https://learn.microsoft.com/en-us/azure/azure-functions/flex-consumption-plan>
+- Azure Functions networking options: <https://learn.microsoft.com/en-us/azure/azure-functions/functions-networking-options>
+- Squad documentation: <https://github.github.com/squad/>
 
 ---
 
@@ -656,8 +656,8 @@ and sets the client-ID settings from them, §5.3; the principal IDs feed the rol
 
 **Done when:** `fmt`, `validate`, `tflint` and `checkov` are clean (or suppressions are justified); plan and
 apply succeed in the sandbox under guardrail 9 with two test participants, and M2-17 (#61, the deny for
-destructive Azure MCP tool calls) is done before that first apply; the staged Event Grid role assignment (M2-18,
-#63) works for both test participants and a participant can't assign any role outside the allowed list or to any
+destructive Azure MCP tool calls) is done before that first apply; the staged Event Grid role assignment
+(M2-18, #63) works for both test participants and a participant can't assign any role outside the allowed list or to any
 other principal; a participant can't create or update a storage account in `rg-bx-<alias>` with Shared Key access
 or public network access enabled, can't create or update a key vault there that uses access policies instead of
 RBAC, and can't remove those policy assignments or exempt resources from them; the Security & Identity Reviewer

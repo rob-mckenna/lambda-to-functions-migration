@@ -294,49 +294,49 @@ If the commit is refused, see "Commit refused by Squad's pre-commit hook" in §1
 
 ## 4. Follow-up prompts
 
-**Approve the first wave (M0–M2)**
+### Approve the first wave (M0–M2)
 
 ```text
 Approved, with these changes: <none | list>. Create one GitHub issue per approved work item (label squad:<member>, a P0/P1/P2 label, GitHub milestone M<n>, acceptance criterion in the body). Start M0. Start M1 and M2 as soon as their M0 dependencies merge. One PR per issue. Ralph, go.
 ```
 
-**M2 — landing zone plan and apply**
+### M2 — landing zone plan and apply
 
 ```text
 Platform Engineer: confirm az account show is the sandbox subscription, then run terraform plan -out tfplan for infra/landing-zone. Post the plan summary (add/change/destroy, replacements) and the Security & Identity Reviewer's verdict. Wait for my approval before terraform apply tfplan.
 ```
 
-**M3 — prepare the dry-run** (you drive the dry-run yourself, outside Squad)
+### M3 — prepare the dry-run (you drive the dry-run yourself, outside Squad)
 
 ```text
 Functions Migration Engineer: prepare the M3 dry-run kit — a run sheet with the exact participant prompts for Modules 0–6 (Copilot CLI and VS Code), what to capture at each step (transcript, generated files, timings, the plugin version for Copilot CLI, the GitHub Copilot for Azure extension version for VS Code, and each client's skill output; differences go to docs/facilitator/skill-gap-log.md), and the hypothesis checklist H1–H13 from §13. I'll run it myself in a separate, non-Squad Copilot session from a clean clone of main built as a participant edition (bootstrap §10) and push the artifacts to dry-run/<date>.
 ```
 
-**M3 — analyse the dry-run**
+### M3 — analyse the dry-run
 
 ```text
 I pushed dry-run/<date>. Write docs/facilitator/skill-dry-run.md and docs/facilitator/skill-gap-log.md, mark each hypothesis H1–H13 confirmed or refuted with evidence, propose decisions for L-01 to L-03, confirm or revise the decided L-04 and L-09 with evidence, and list the resulting lab changes as ADRs for my approval. Then break M4 and M5 into work items and stop for approval.
 ```
 
-**M4 and M5 — reference solution and decision cards**
+### M4 and M5 — reference solution and decision cards
 
 ```text
 Approved. Create the M4 and M5 issues and start. The Functions Migration Engineer builds the solution branch by re-running the participant path and applying documented fixes — no hand-written replacements for the skill's output. The Platform Engineer adds the app-layer Terraform and the deploy workflow against the landing-zone outputs. Post every terraform plan summary for my approval.
 ```
 
-**M6 and M7 — lab guide, facilitator kit and Copilot assets**
+### M6 and M7 — lab guide, facilitator kit and Copilot assets
 
 ```text
 Break M6 and M7 into work items (Lab Author and Tester lead; the Functions Migration Engineer owns the standards skill). Stop for my approval, then run both milestones in parallel.
 ```
 
-**M8 — walk-through**
+### M8 — walk-through
 
 ```text
 Tester: run the M8 walk-through from a fresh clone as a participant, using only the docs — the full lab in Copilot CLI, and Modules 2–4 in VS Code. Time each module, open an issue for every deviation and report against the M8 acceptance criteria. Don't fix anything during the walk-through.
 ```
 
-**Useful at any time**
+### Useful at any time
 
 | Say | What it does |
 |---|---|

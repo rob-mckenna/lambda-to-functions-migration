@@ -1,0 +1,24 @@
+{
+  "placeholderUrls": [
+    { "pattern": "^https?://(?:www\\.)?example\\.com(?:[/?#]|$)", "reason": "reserved example domain (RFC 2606)" },
+    { "pattern": "^https?://(?:www\\.)?example\\.org(?:[/?#]|$)", "reason": "reserved example domain (RFC 2606)" },
+    { "pattern": "^https?://localhost(?::\\d+)?(?:[/?#]|$)", "reason": "local address in an example" },
+    { "pattern": "^https?://127\\.0\\.0\\.1(?::\\d+)?(?:[/?#]|$)", "reason": "local address in an example" }
+  ],
+  "externalSkips": [],
+  "npmPackagePages": [
+    {
+      "pattern": "^https://www\\.npmjs\\.com/package/((?:@[^/?#]+/)?[^/?#]+)(?:[/?#].*)?$",
+      "reason": "www.npmjs.com is bot-protected (403 to curl), so the package is verified with npm view against the configured registry"
+    }
+  ],
+  "external": {
+    "controlUrl": "https://learn.microsoft.com/",
+    "connectTimeoutSeconds": 20,
+    "maxTimeSeconds": 75,
+    "maxRetries": 3,
+    "retryDelaySeconds": 3,
+    "concurrency": 6,
+    "userAgent": "lambda-to-functions-migration-link-check/1.0"
+  }
+}
