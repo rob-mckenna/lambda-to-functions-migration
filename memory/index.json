@@ -288,5 +288,15 @@
     "status": "active",
     "createdAt": "2026-12-15T06:33:04.037Z",
     "updatedAt": "2026-12-15T06:33:04.037Z"
+  },
+  {
+    "id": "9ccfdec1-c823-4344-ba6e-96e4862244f0",
+    "class": "DECISION",
+    "loadGuidance": "ALWAYS",
+    "title": "Q33–Q34 revisers for #65 round 6 and #68 round 2; #66 merge approved",
+    "path": ".squad\\decisions\\inbox\\rob-mckenna-via-copilot-q33-q34-revisers-for-65-round-6-and-68-round-2-66-merge-approved-9ccfdec1.md",
+    "status": "active",
+    "createdAt": "2026-12-15T07:49:45.464Z",
+    "updatedAt": "2026-12-15T07:49:45.464Z"
   }
 ]
