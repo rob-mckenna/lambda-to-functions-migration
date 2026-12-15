@@ -1,0 +1,5 @@
+### 2026-12-15T21-27-02: Request changes on PR #75 participant-edition builder
+**By:** security-identity-reviewer
+**What:** Request changes on PR #75 participant-edition builder
+**References:** rob-mckenna/lambda-to-functions-migration#75, rob-mckenna/lambda-to-functions-migration#18, N-10, Q36
+**Why:** PR #75 is rejected for this revision cycle. The builder can recursively delete an arbitrary user-supplied output path with --force, does not exclude tracked local/ignored secret material, leaves tests/hooks in the edition, implements maintainer-only stripping only for README without marker validation, narrows the required whole-output Squad release check, and does not remove the optional terraform MCP entry required by Q36. Reassign the revision to the Lead / Migration Architect; the original author is locked out for this revision cycle.
