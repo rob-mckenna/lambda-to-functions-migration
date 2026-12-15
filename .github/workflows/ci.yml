@@ -320,8 +320,8 @@ jobs:
           done
 
   # Dev container (Q23): Core Tools come from the pinned zip inside the Dockerfile, the image layers are cached in the
-  # GitHub Actions cache, and the job runs only when `.devcontainer/**` changed, weekly and at release. While
-  # `.devcontainer/` is absent from the branch, the job is skipped with a notice.
+  # GitHub Actions cache, and the job runs only when `.devcontainer/**` changed, weekly and at release. The change
+  # detection fails the job when git cannot compute the diff; it never turns an error into "no change".
   devcontainer-changes:
     name: Dev container changes
     runs-on: ubuntu-24.04
@@ -344,28 +344,36 @@ jobs:
           PUSH_BEFORE: ${{ github.event.before }}
           PUSH_SHA: ${{ github.sha }}
         run: |
+          set -euo pipefail
           run=false
-          if [ ! -f .devcontainer/Dockerfile ]; then
-            echo "::notice title=Dev container::.devcontainer/ has no Dockerfile on this ref yet; the dev-container job is skipped."
-          else
-            case "$EVENT_NAME" in
-              schedule|release|workflow_dispatch)
+          case "$EVENT_NAME" in
+            schedule|release|workflow_dispatch)
+              run=true
+              ;;
+            pull_request)
+              if [ -z "$PR_BASE_SHA" ] || [ -z "$PR_HEAD_SHA" ]; then
+                echo "::error title=Dev container::The pull request base or head SHA is missing; cannot decide whether .devcontainer/ changed."
+                exit 1
+              fi
+              # Capture first: a git error fails the step instead of looking like "no change" inside a pipeline.
+              changed="$(git diff --name-only "${PR_BASE_SHA}...${PR_HEAD_SHA}")"
+              if grep -q '^\.devcontainer/' <<< "$changed"; then run=true; fi
+              ;;
+            push)
+              if [[ "$PUSH_BEFORE" =~ ^0+$ ]] || ! git cat-file -e "${PUSH_BEFORE}^{commit}" 2>/dev/null; then
                 run=true
-                ;;
-              pull_request)
-                if git diff --name-only "${PR_BASE_SHA}...${PR_HEAD_SHA}" | grep -q '^\.devcontainer/'; then run=true; fi
-                ;;
-              push)
-                if [[ "$PUSH_BEFORE" =~ ^0+$ ]] || ! git cat-file -e "${PUSH_BEFORE}^{commit}" 2>/dev/null; then
-                  run=true
-                elif git diff --name-only "${PUSH_BEFORE}" "${PUSH_SHA}" | grep -q '^\.devcontainer/'; then
-                  run=true
-                fi
-                ;;
-            esac
-            if [ "$run" = false ]; then
-              echo "::notice title=Dev container::No change under .devcontainer/; the dev-container job is skipped."
-            fi
+              else
+                changed="$(git diff --name-only "${PUSH_BEFORE}" "${PUSH_SHA}")"
+                if grep -q '^\.devcontainer/' <<< "$changed"; then run=true; fi
+              fi
+              ;;
+            *)
+              echo "::error title=Dev container::Unexpected event $EVENT_NAME; cannot decide whether the dev-container job runs."
+              exit 1
+              ;;
+          esac
+          if [ "$run" = false ]; then
+            echo "::notice title=Dev container::No change under .devcontainer/; the dev-container job is skipped."
           fi
           echo "run=$run" >> "$GITHUB_OUTPUT"
 
@@ -503,7 +511,10 @@ jobs:
           echo "::error title=External link check::Exit code $CHECK_CODE (1 = broken links, 2 = could not run or verify)."
           exit 1
 
-  # One required check for branch protection. A skipped job (dev container, external links) counts as a pass.
+  # One required check for branch protection. It fails unless every job below succeeded; the only passing skips are
+  # the designed ones (dev container when `.devcontainer/` is unchanged, external links outside schedule and dispatch),
+  # decided in scripts/ci-result.mjs and covered by tests/scripts/ci-result.test.mjs. `if: always()` keeps it from
+  # being skipped itself when a needed job fails or is cancelled.
   ci-result:
     name: CI result
     if: always()
@@ -518,16 +529,24 @@ jobs:
       - terraform
       - devcontainer-changes
       - devcontainer
+      - links-external
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    permissions: {}
+    permissions:
+      contents: read
     steps:
-      - name: Fail if any required job failed or was cancelled
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Fail unless every required job succeeded or was skipped by design
         env:
           NEEDS: ${{ toJSON(needs) }}
-        run: |
-          echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
-          if echo "$NEEDS" | jq -e 'any(.[]; .result == "failure" or .result == "cancelled")' > /dev/null; then
-            echo "::error title=CI::At least one job failed or was cancelled."
-            exit 1
-          fi
+          EVENT_NAME: ${{ github.event_name }}
+        run: node scripts/ci-result.mjs
