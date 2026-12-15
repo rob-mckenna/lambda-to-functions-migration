@@ -11,6 +11,7 @@ const COMMAND_KEYS = ['command', 'cmd', 'input'];
 const STATEMENT_BREAKS = new Set([';', '&', '|', '(', ')', '{', '}', '<', '>']);
 
 const TERRAFORM_EXES = new Set(['terraform', 'tofu']);
+const TERRAGRUNT_EXES = new Set(['terragrunt']);
 // Terraform flags that consume the next token when written as `-flag value`.
 // Hand-kept: re-check against `terraform apply -help` whenever the pinned Terraform version changes.
 const TERRAFORM_VALUE_FLAGS = new Set([
@@ -26,6 +27,10 @@ const TERRAFORM_DYNAMIC_VALUE_FLAGS = new Set([
 const TERRAFORM_DESTROY_FLAG_SUBCOMMANDS = new Set(['plan', 'apply']);
 const AZ_VALUE_FLAGS = new Set(['o', 'output', 'subscription', 'query']);
 const AZD_VALUE_FLAGS = new Set(['c', 'cwd', 'e', 'environment', 'trace-log-file', 'trace-log-url']);
+const AZ_REST_METHOD_FLAGS = new Set(['m', 'method']);
+const AZ_REST_URL_FLAGS = new Set(['u', 'url', 'uri']);
+const AZ_MODE_FLAGS = new Set(['m', 'mode']);
+const AZ_STACK_ACTION_FLAGS = new Set(['action-on-unmanage']);
 
 // Programs that build another command's arguments from stdin or a list: xargs, GNU parallel and look-alikes.
 // Their stdin is invisible here, so dispatching to a protected CLI is denied outright.
@@ -59,6 +64,7 @@ const PWSH_VALUE_FLAGS = new Set([
   'windowstyle', 'w', 'configurationname', 'config', 'settingsfile', 'settings', 'version', 'v', 'psconsolefile',
   'custompipename', 'encodedcommand', 'e', 'ec', 'encodedarguments', 'ea',
 ]);
+const PWSH_ENCODED_FLAGS = new Set(['encodedcommand', 'enc', 'e', 'ec']);
 
 // Run-time expansions in cmd: `%VAR%` and `!VAR!` (delayed expansion, /v:on) including the substring and
 // replacement modifiers (`!VAR:~0,9!`, `%VAR:old=new%`), `%i`/`%%i` for-loop variables, and, conservatively,
@@ -68,7 +74,7 @@ const CMD_EXPANSION = /%[^%\s]+%|(?<![\w%])%%?[A-Za-z](?![\w%])|![^!\s]+!|^[!%](
 const EXPANSION_START = /[A-Za-z_{(?@*#!0-9]/;
 
 function isProtectedName(name) {
-  return TERRAFORM_EXES.has(name) || name === 'az' || name === 'azd';
+  return TERRAFORM_EXES.has(name) || TERRAGRUNT_EXES.has(name) || name === 'az' || name === 'azd';
 }
 
 function deny(reason) {
@@ -206,7 +212,8 @@ function lex(command, options = {}) {
 // Executable name as the OS would resolve it: no path, no extension, lowercase.
 function exeName(value) {
   const last = value.split(/[\\/]/).filter(Boolean).pop() || '';
-  return last.toLowerCase().replace(/\.(exe|cmd|bat|com|ps1|sh)$/, '');
+  const withNoTag = last.includes(':') ? last.split(':')[0] : last;
+  return withNoTag.toLowerCase().replace(/\.(exe|cmd|bat|com|ps1|sh)$/, '');
 }
 
 function positionalTokens(args, valueFlags, assumeValue) {
@@ -327,13 +334,82 @@ function evaluateTerraform(args) {
   return ALLOW;
 }
 
+function findFlagValues(args, flagNames) {
+  const values = [];
+  for (let i = 0; i < args.length; i += 1) {
+    const raw = args[i].text;
+    if (!raw.startsWith('-')) {
+      continue;
+    }
+    const trimmed = raw.replace(/^-+/, '');
+    const [namePart, ...rest] = trimmed.split('=');
+    const [name] = namePart.split(':');
+    const lower = name.toLowerCase();
+    if (!flagNames.has(lower)) {
+      continue;
+    }
+    if (rest.length > 0) {
+      values.push({ text: rest.join('=').toLowerCase(), dynamic: args[i].dynamic === true, prefix: args[i].prefix || '' });
+      continue;
+    }
+    if (args[i + 1]) {
+      values.push({ text: args[i + 1].text.toLowerCase(), dynamic: args[i + 1].dynamic === true, prefix: args[i + 1].prefix || '' });
+      i += 1;
+    } else {
+      values.push({ text: '', dynamic: args[i].dynamic === true, prefix: args[i].prefix || '' });
+    }
+  }
+  return values;
+}
+
+function isResourceDeleteTarget(value) {
+  return /\/resourcegroups(?:\/|\?|$)|\/resources(?:\/|\?|$)/i.test(value);
+}
+
 function evaluateAz(args) {
+  const methods = findFlagValues(args, AZ_REST_METHOD_FLAGS);
+  const urls = findFlagValues(args, AZ_REST_URL_FLAGS);
+  const modes = findFlagValues(args, AZ_MODE_FLAGS);
+  const stackActions = findFlagValues(args, AZ_STACK_ACTION_FLAGS);
+
   for (const pos of positionalVariants(args, AZ_VALUE_FLAGS)) {
+    const first = pos[0];
+    if (first && canBe(first, 'deployment') && modes.some((mode) => canBe(mode, 'complete'))) {
+      const dynamic = first.dynamic || modes.some((mode) => mode.dynamic);
+      return deny(
+        dynamic
+          ? `Blocked Azure CLI: \`az deployment ... --mode Complete\` is generated at run time.${DYNAMIC_REASON}`
+          : 'Blocked Azure CLI deployment in Complete mode. This can delete resources and is human-only (guardrail 9).',
+      );
+    }
+    if (first && canBe(first, 'stack') && stackActions.some((action) => canBe(action, 'deleteall'))) {
+      const dynamic = first.dynamic || stackActions.some((action) => action.dynamic);
+      return deny(
+        dynamic
+          ? `Blocked Azure CLI: \`az stack ... --action-on-unmanage deleteAll\` is generated at run time.${DYNAMIC_REASON}`
+          : 'Blocked Azure CLI stack action `--action-on-unmanage deleteAll`. Deleting unmanaged resources is human-only (guardrail 9).',
+      );
+    }
+    if (first && canBe(first, 'rest') && methods.some((method) => canBe(method, 'delete'))) {
+      const methodIsDynamic = methods.some((method) => method.dynamic);
+      if (urls.some((url) => isResourceDeleteTarget(url.text))) {
+        return deny(
+          methodIsDynamic || urls.some((url) => url.dynamic)
+            ? `Blocked Azure CLI: \`az rest --method delete\` against resources is generated at run time.${DYNAMIC_REASON}`
+            : 'Blocked destructive Azure CLI command: az rest --method delete targeting Azure resources/resource groups. Human-only (guardrail 9).',
+        );
+      }
+      if (urls.some((url) => url.dynamic)) {
+        return deny(`Blocked Azure CLI: \`az rest --method delete\` target is generated at run time and could delete resources.${DYNAMIC_REASON}`);
+      }
+    }
+
     for (let i = 0; i < pos.length; i += 1) {
       const nextToken = pos[i + 1];
       // A computed first word (`az $G delete`) is only suspicious at the start: later positionals are
       // usually flag values under the "unknown flags take no value" reading.
       const groupWord = pos[i].dynamic ? i === 0 && canBe(pos[i], 'group') : pos[i].text === 'group';
+      const resourceWord = pos[i].dynamic ? i === 0 && canBe(pos[i], 'resource') : pos[i].text === 'resource';
       if (nextToken && groupWord && canBe(nextToken, 'delete')) {
         return deny(
           pos[i].dynamic || nextToken.dynamic
@@ -341,10 +417,59 @@ function evaluateAz(args) {
             : 'Blocked destructive Azure CLI command: az group delete. Human-only (guardrail 9).',
         );
       }
+      if (nextToken && resourceWord && canBe(nextToken, 'delete')) {
+        return deny(
+          pos[i].dynamic || nextToken.dynamic
+            ? `Blocked Azure CLI: a word of \`az resource delete\` is generated at run time.${DYNAMIC_REASON}`
+            : 'Blocked destructive Azure CLI command: az resource delete. Human-only (guardrail 9).',
+        );
+      }
     }
-    // A lone computed word (`az $ARGS`) can expand to several words, including `group delete`.
-    if (pos.length === 1 && pos[0].dynamic && canBe(pos[0], 'group')) {
-      return deny(`Blocked Azure CLI: the command is generated at run time and could be az group delete.${DYNAMIC_REASON}`);
+    // A lone computed word (`az $ARGS`) can expand to several words, including `group delete` or `resource delete`.
+    if (pos.length === 1 && pos[0].dynamic && (canBe(pos[0], 'group') || canBe(pos[0], 'resource'))) {
+      return deny(`Blocked Azure CLI: the command is generated at run time and could be az group/resource delete.${DYNAMIC_REASON}`);
+    }
+  }
+  return ALLOW;
+}
+
+function evaluateTerragrunt(args) {
+  for (const pos of positionalVariants(args, new Set())) {
+    const first = pos[0];
+    const second = pos[1];
+    if (first && canBe(first, 'destroy')) {
+      return deny(
+        first.dynamic
+          ? `Blocked Terragrunt: the subcommand is generated at run time and could be destroy.${DYNAMIC_REASON}`
+          : 'Blocked destructive Terragrunt command: destroy. Destroying infrastructure is human-only (guardrail 9).',
+      );
+    }
+    if (first && second && canBe(first, 'run-all') && canBe(second, 'destroy')) {
+      return deny(
+        first.dynamic || second.dynamic
+          ? `Blocked Terragrunt: a word of \`run-all destroy\` is generated at run time.${DYNAMIC_REASON}`
+          : 'Blocked destructive Terragrunt command: run-all destroy. Destroying infrastructure is human-only (guardrail 9).',
+      );
+    }
+  }
+  return ALLOW;
+}
+
+function evaluatePythonAzureCli(args) {
+  for (let i = 0; i < args.length; i += 1) {
+    const text = args[i].text.toLowerCase();
+    if (text === '-m' || text === '--module') {
+      if (!args[i + 1]) {
+        continue;
+      }
+      if (args[i + 1].text.toLowerCase() !== 'azure.cli') {
+        i += 1;
+        continue;
+      }
+      return evaluateAz(args.slice(i + 2));
+    }
+    if (text.startsWith('-m') && text.slice(2).toLowerCase() === 'azure.cli') {
+      return evaluateAz(args.slice(i + 1));
     }
   }
   return ALLOW;
@@ -426,7 +551,7 @@ function shellCodeStartsWithPlaceholder(tokens, exes, from, replace) {
   return false;
 }
 
-// Is a protected CLI (terraform, tofu, az, azd) the program a dispatcher runs, or could it be? Walks past
+// Is a protected CLI (terraform, tofu, terragrunt, az, azd) the program a dispatcher runs, or could it be? Walks past
 // the dispatcher's options, wrappers (sudo, env, nice ...) and their options. A word that may be an option's
 // value is skipped, never taken as the program. Once the program is found, only a leaf program (echo, grep ...)
 // is allowed to mention a protected CLI; any other program (a shell, timeout, an unknown wrapper) is denied
@@ -485,6 +610,20 @@ function shellOf(exe) {
   return exe === 'cmd' ? 'cmd' : null;
 }
 
+function hasPowerShellEncodedFlag(args) {
+  for (const arg of args) {
+    if (!arg.text.startsWith('-')) {
+      continue;
+    }
+    const [namePart] = arg.text.replace(/^-+/, '').split('=');
+    const [name] = namePart.split(':');
+    if (PWSH_ENCODED_FLAGS.has(name.toLowerCase())) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function evaluateStatement(tokens, depth) {
   const exes = tokens.map((token) => (token.text.startsWith('-') ? '' : exeName(token.text)));
   // codeShell: the shell that will parse a quoted argument as code; 'text' while it is only data.
@@ -492,8 +631,12 @@ function evaluateStatement(tokens, depth) {
   let codeShell = 'text';
   for (let i = 0; i < tokens.length; i += 1) {
     const token = tokens[i];
-    if (token.text.toLowerCase().includes('remove-azresourcegroup')) {
+    const lowerText = token.text.toLowerCase();
+    if (lowerText.includes('remove-azresourcegroup')) {
       return deny('Blocked destructive PowerShell command: Remove-AzResourceGroup. Human-only (guardrail 9).');
+    }
+    if (/\bremove-azresource\b/i.test(lowerText)) {
+      return deny('Blocked destructive PowerShell command: Remove-AzResource. Human-only (guardrail 9).');
     }
     // A quoted token with spaces or shell syntax may itself be a command (bash -c "...", $(...)).
     if (token.quoted && /[\s;&|(){}<>`$!%]/.test(token.text)) {
@@ -509,6 +652,9 @@ function evaluateStatement(tokens, depth) {
       if (exeShell !== 'bash' || exes[i] === 'eval') {
         codeShell = exeShell;
       }
+      if ((exes[i] === 'pwsh' || exes[i] === 'powershell') && hasPowerShellEncodedFlag(tokens.slice(i + 1))) {
+        return deny('Blocked PowerShell encoded command flag (-EncodedCommand/-enc/-e/-ec). Encoded scripts are not allowed by this guard (guardrail 9).');
+      }
     } else if (interpreter === 'bash' && POSIX_COMMAND_FLAG.test(token.text)) {
       codeShell = 'bash';
     } else if (codeShell === 'text' && WRAPPER_COMMAND_FLAG.test(token.text)) {
@@ -516,16 +662,84 @@ function evaluateStatement(tokens, depth) {
     }
   }
 
+  const wrappedProgramIndexes = new Set();
+  for (let i = 0; i < tokens.length; i += 1) {
+    if (exes[i] !== 'start-process') {
+      continue;
+    }
+
+    let targetIndex = null;
+    let argumentWords = [];
+    for (let j = i + 1; j < tokens.length; j += 1) {
+      const current = tokens[j];
+      const lower = current.text.toLowerCase();
+      if (lower === '-filepath' || lower === '-file') {
+        if (tokens[j + 1]) {
+          targetIndex = j + 1;
+          j += 1;
+        }
+        continue;
+      }
+      if (lower === '-argumentlist' || lower === '-args') {
+        if (!tokens[j + 1]) {
+          break;
+        }
+        const head = tokens[j + 1];
+        if (head.text === '@' && tokens[j + 2]) {
+          argumentWords = tokens.slice(j + 2).flatMap((tokenValue) =>
+            tokenValue.text
+              .split(',')
+              .map((word) => word.trim())
+              .filter(Boolean),
+          );
+          j = tokens.length;
+        } else {
+          argumentWords = head.text.split(',').map((word) => word.trim()).filter(Boolean);
+          j += 1;
+        }
+        continue;
+      }
+      if (!current.text.startsWith('-') && targetIndex === null) {
+        targetIndex = j;
+      }
+    }
+
+    if (targetIndex === null) {
+      continue;
+    }
+
+    wrappedProgramIndexes.add(targetIndex);
+    if (argumentWords.length === 0) {
+      continue;
+    }
+
+    const synthetic = `${tokens[targetIndex].text} ${argumentWords.join(' ')}`.trim();
+    const verdict = evaluateCommand(synthetic, depth + 1, null);
+    if (verdict.deny) {
+      return deny(`Blocked Start-Process invocation: ${verdict.reason}`);
+    }
+  }
+
   // Each executable occurrence owns the tokens up to the next one, keeping the scan linear.
   for (let i = 0; i < tokens.length; i += 1) {
     if (DISPATCHERS.has(exes[i]) && dispatchesProtectedCli(tokens, exes, i)) {
       return deny(
-        `Blocked: ${exes[i]} could run a protected infrastructure CLI (terraform, tofu, az, azd), or a program chosen by stdin, ` +
+        `Blocked: ${exes[i]} could run a protected infrastructure CLI (terraform, tofu, terragrunt, az, azd), or a program chosen by stdin, ` +
         'with arguments read from stdin, which the hook cannot see. Run the command directly with its arguments spelled out (guardrail 9).',
       );
     }
   }
   for (let i = 0; i < tokens.length; i += 1) {
+    if (wrappedProgramIndexes.has(i)) {
+      continue;
+    }
+    if (exes[i] === 'python' || exes[i] === 'py') {
+      const verdict = evaluatePythonAzureCli(tokens.slice(i + 1));
+      if (verdict.deny) {
+        return deny(`Blocked Azure CLI via ${exes[i]} -m azure.cli: ${verdict.reason}`);
+      }
+      continue;
+    }
     if (!isProtectedName(exes[i])) {
       continue;
     }
@@ -537,6 +751,8 @@ function evaluateStatement(tokens, depth) {
     let verdict;
     if (TERRAFORM_EXES.has(exes[i])) {
       verdict = evaluateTerraform(args);
+    } else if (TERRAGRUNT_EXES.has(exes[i])) {
+      verdict = evaluateTerragrunt(args);
     } else if (exes[i] === 'az') {
       verdict = evaluateAz(args);
     } else {
@@ -565,8 +781,11 @@ const COMMAND_PREFIXES = new Set([
 // whose condition is an expression, so a keyword followed by a group is left to the literal checks.
 const SHELL_KEYWORDS = new Set(['!', 'then', 'do', 'else', 'elif', 'if', 'while', 'until', 'coproc']);
 const EVALUATORS = new Set(['eval', 'invoke-expression', 'iex']);
-// Literal words a computed argument could turn into (subcommands, -destroy, az group delete).
-const DESTRUCTIVE_WORDS = ['destroy', '-destroy', '--destroy', 'down', 'delete', 'group', 'apply', 'remove-azresourcegroup'];
+// Literal words a computed argument could turn into (subcommands, -destroy, az group/resource delete, etc.).
+const DESTRUCTIVE_WORDS = [
+  'destroy', '-destroy', '--destroy', 'down', 'delete', 'group', 'resource', 'apply',
+  'remove-azresourcegroup', 'remove-azresource', 'complete', 'deleteall', 'encodedcommand', 'enc',
+];
 const SCRIPTBLOCK_FROM_STRING =
   /(?:scriptblock\]\s*::\s*['"]?create['"]?|\.\s*['"]?(?:invokescript|newscriptblock)['"]?)\s*\(\s*(?!'[^'$]*'\s*\))/i;
 const MAX_SCAN_STEPS = 2000000;
@@ -762,8 +981,12 @@ function mentionsDestructiveArguments(tokens) {
     .split(/[\s=,;:'"`(){}[\]|&<>\\]+/)
     .filter(Boolean);
   return (
-    words.some((word) => /^-*destroy$/.test(word) || word === 'down' || word === 'remove-azresourcegroup') ||
-    (words.includes('group') && words.includes('delete'))
+    words.some((word) => /^-*destroy$/.test(word) || word === 'down' || word === 'remove-azresourcegroup' || word === 'remove-azresource') ||
+    (words.includes('group') && words.includes('delete')) ||
+    (words.includes('resource') && words.includes('delete')) ||
+    (words.includes('mode') && words.includes('complete')) ||
+    (words.includes('action-on-unmanage') && words.includes('deleteall')) ||
+    (words.includes('encodedcommand') || words.includes('enc'))
   );
 }
 
@@ -945,9 +1168,16 @@ function mentionsDestructiveVerb(command) {
   return text.split(/\r?\n/).some(
     (line) =>
       (/\b(terraform|tofu)\b/.test(line) && /\bdestroy\b/.test(line)) ||
+      (/\bterragrunt\b/.test(line) && /\bdestroy\b/.test(line)) ||
       (/\baz\b/.test(line) && /\bgroup\b/.test(line) && /\bdelete\b/.test(line)) ||
+      (/\baz\b/.test(line) && /\bresource\b/.test(line) && /\bdelete\b/.test(line)) ||
+      (/\baz\b/.test(line) && /\bdeployment\b/.test(line) && /--mode(?:=|\s+)complete\b/.test(line)) ||
+      (/\baz\b/.test(line) && /\bstack\b/.test(line) && /--action-on-unmanage(?:=|\s+)deleteall\b/.test(line)) ||
+      (/\baz\b/.test(line) && /\brest\b/.test(line) && /--method(?:=|\s+)delete\b/.test(line) && /\/resourcegroups\/|\/resources\//.test(line)) ||
       (/\bazd\b/.test(line) && /\bdown\b/.test(line)) ||
-      line.includes('remove-azresourcegroup'),
+      line.includes('remove-azresourcegroup') ||
+      line.includes('remove-azresource') ||
+      (/\b(pwsh|powershell)\b/.test(line) && /-(?:encodedcommand|enc|e|ec)\b/.test(line)),
   );
 }
 

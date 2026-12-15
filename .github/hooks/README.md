@@ -39,10 +39,10 @@ final command string. The docs describe this; M0-02 confirms it on the installed
 The guard evaluates `command`, `cmd` and `input`. `toolArgs` may be an object or a JSON string; a
 string that is not valid JSON is denied. Claude-style `tool_name`/`tool_input` are accepted too.
 
-## What it blocks (the N-01 P0 set, best effort)
+## What it blocks (the N-01 P0 + P1 set, best effort)
 
 This is a guard against an agent making an honest mistake, not a sandbox. It does **not** claim
-complete coverage of the P0 set, of shell grouping or of subshells; see "Known limits". Guardrail 9's
+complete coverage of the P0/P1 set, of shell grouping or of subshells; see "Known limits". Guardrail 9's
 human gate and least-privilege RBAC for participants remain the real controls.
 
 - `terraform destroy` / `tofu destroy` (also `terraform destroy -help`).
@@ -52,7 +52,14 @@ human gate and least-privilege RBAC for participants remain the real controls.
   skipped, so `apply -backup tfplan -auto-approve` is denied.
 - Any mention of `TF_CLI_ARGS`, `TF_CLI_ARGS_plan`, `TF_CLI_ARGS_apply` (`VAR=`, `export`, `$env:`,
   `set`, `setx`, ...): Terraform appends them to the command line, so they can inject `-destroy`.
-- `az group delete`, `azd down`, `Remove-AzResourceGroup`.
+- `az group delete`, `az resource delete`, `azd down`, `Remove-AzResourceGroup`, `Remove-AzResource`.
+- ARM/Bicep deployments in Complete mode (`az deployment ... --mode Complete`).
+- Deployment stack delete-all actions (`az stack ... --action-on-unmanage deleteAll`).
+- `az rest --method delete` when the target URL/URI is a resource-group or resource path.
+- `terragrunt destroy` and `terragrunt run-all destroy`.
+- PowerShell encoded command flags (`-EncodedCommand`, `-enc`, `-e`, `-ec`).
+- `Start-Process ... -ArgumentList @(...)` when the launched command is destructive.
+- Destructive `python -m azure.cli` / `py -m azure.cli` forms (same rules as `az`).
 
 How it matches: the command is read several ways and denied if any reading denies it.
 
@@ -62,9 +69,9 @@ How it matches: the command is read several ways and denied if any reading denie
 - **Alternative readings.** A second pass strips PowerShell backtick and cmd caret escapes
   (``terra`form``, `te^rraform`); a Bash pass removes backslash escapes (`terra\form`, `a\z`); and a
   "flat" pass treats `( ) { }` as plain separators so `&('terraform') destroy` reads as one command.
-- **Executable names.** The path and `.exe/.cmd/.bat/.ps1` extension are removed and the name is
+- **Executable names.** The path, image tag (`terraform:1.9.8`) and `.exe/.cmd/.bat/.ps1` extension are removed and the name is
   lowercased, so `az.cmd`, `C:\...\az.cmd`, `"az"`, `terraform.exe` and `./terraform` all match. Every
-  `terraform`/`tofu`/`az`/`azd` occurrence in a statement is evaluated, anywhere in it (`sudo`,
+  `terraform`/`tofu`/`terragrunt`/`az`/`azd` occurrence in a statement is evaluated, anywhere in it (`sudo`,
   `env X=1`, `docker run ...` prefixes are covered). For az and azd, global options before the
   subcommand are skipped (`az --subscription x group delete`, `azd --cwd app down`).
 - **Nested commands.** Quoted strings that contain spaces or shell syntax are analysed again as
@@ -73,8 +80,9 @@ How it matches: the command is read several ways and denied if any reading denie
 - **Computed executables.** If the word in command position is generated dynamically (`$(...)`,
   backticks, `$VAR`, `${...}`, `%VAR%`, `{a,b}` braces, or the PowerShell call operator or dot-source
   followed by a group or variable: `& ('az')`, `. ('az')`, `& $tool`) **and** the arguments that follow
-  contain a destructive word (`destroy`, `-destroy`, `down`, `group` + `delete`,
-  `Remove-AzResourceGroup`), the call is denied because the hook cannot know what runs. Leading
+  contain a destructive word (`destroy`, `-destroy`, `down`, `group` + `delete`, `resource` + `delete`,
+  `Remove-AzResourceGroup`, `Remove-AzResource`, `--mode complete`, `deleteAll`), the call is denied
+  because the hook cannot know what runs. Leading
   assignments and wrappers (`FOO=1`, `sudo`, `env`, `time`, `xargs`, `then`, `&`, `.`) are skipped.
   `echo $(date) down`, `$x = Get-Thing -Direction down` and `& $python main.py` are allowed.
 - **Computed arguments.** A word that is generated at run time (`$VAR`, `${VAR:-x}`, `$(...)`,
@@ -83,7 +91,10 @@ How it matches: the command is read several ways and denied if any reading denie
   - the Terraform/OpenTofu subcommand position, or a flag position that could become `-destroy`
     (`terraform $(printf destroy)`, `terraform ${ACTION:-destroy}`, `$action='destroy'; terraform $action`,
     `pwsh -Command '$action="destroy"; terraform $action'`, `ACTION=destroy bash -c 'terraform "$ACTION"'`);
-  - the verb after `az group`, or the whole subcommand of `az` (`az group $(printf delete) --name rg`);
+  - the verb after `az group`/`az resource`, or the whole subcommand of `az`
+    (`az group $(printf delete) --name rg`, `az resource ${V:-delete} --ids ...`);
+  - `az deployment ... --mode ...` values that could become `complete`, and
+    `az stack ... --action-on-unmanage ...` values that could become `deleteAll`;
   - the first positional of `azd` (`azd $(printf down)`).
 
   The literal prefix keeps value positions allowed: `-var "x=$Y"`, `-var name=$X`, `-chdir=$DIR` and
@@ -96,7 +107,8 @@ How it matches: the command is read several ways and denied if any reading denie
   so `cmd /v:on /c "set tool=terraformx& !tool:~0,9! destroy"` and `terraform !a:~0,7!` are denied.
 - **Computed executable with a computed argument.** When the command word is computed and a later
   argument is computed too, and that argument could become a destructive word (`destroy`, `-destroy`,
-  `down`, `delete`, `group`, `apply`, `Remove-AzResourceGroup`; a literal prefix such as `-var=` or
+  `down`, `delete`, `group`, `resource`, `apply`, `complete`, `deleteAll`,
+  `Remove-AzResourceGroup`, `Remove-AzResource`; a literal prefix such as `-var=` or
   `name=` rules it out), the call is denied: `& $tf $action`, `$tf $action`, `"$TF" "$ACT"`,
   `FOO=1 $TF $ACT`, `sudo -u user $tf $a`, `for a in x; do $tf $a; done`, and the same inside
   `bash -c '...'`, `pwsh -c '...'`, `cmd /c "..."` and `$(...)`/`{ }` bodies. In a PowerShell tool call
@@ -119,7 +131,7 @@ How it matches: the command is read several ways and denied if any reading denie
   `powershell`/`write_powershell`) selects the shell; any other name is treated like Bash, except
   that a lone expansion is allowed.
 - **Arguments from stdin.** `xargs`, `parallel`, `rush` and `gargs` are denied whenever the program they
-  run is, or could be, `terraform`, `tofu`, `az` or `azd` (`printf destroy | xargs terraform`,
+  run is, or could be, `terraform`, `tofu`, `terragrunt`, `az` or `azd` (`printf destroy | xargs terraform`,
   `xargs -I{} sh -c "terraform {}"`), whatever its static arguments. The scan does not stop at the
   first word it does not recognise: it walks the dispatcher's options (known value options such as
   `-I`, `-J`, `-n`, `--wd`, `--workdir`, `--tmpdir`, `--joblog` consume their value; an **unknown**
@@ -140,8 +152,9 @@ How it matches: the command is read several ways and denied if any reading denie
 
 Fail-closed: invalid payload JSON, unusable `toolArgs`, a non-string command, a command over
 100,000 characters, or a command that cannot be parsed (unterminated quote, or too complex or deeply
-nested to analyse) and mentions terraform/tofu + destroy, az group delete, azd down or
-Remove-AzResourceGroup.
+nested to analyse) and mentions terraform/tofu/terragrunt + destroy, az group/resource delete,
+az deployment `--mode complete`, az stack `--action-on-unmanage deleteAll`, azd down,
+`Remove-AzResourceGroup`/`Remove-AzResource`, or PowerShell encoded-command flags.
 
 Failure modes of the hook itself, per the
 [Hooks reference](https://docs.github.com/en/copilot/reference/hooks-reference) ("Command vs HTTP fail behavior
@@ -159,9 +172,11 @@ for `preToolUse`" and "Exit codes for command hooks"):
 ## What it allows
 
 `terraform version|init|validate|fmt|plan [-out tfplan]|plan -destroy=false|plan -help`,
-`terraform apply tfplan`, `az account show`, `az account set --subscription <id>`,
-`az group list|show`, `azd auth login`, `azd up|deploy|env list`, `git`, `node`, `npm` and `mvn`
-commands, `echo hello`, `git commit -F msg.txt`, and lookalikes such as `git destroy-branch`,
+`terraform apply tfplan`, `terragrunt plan|run-all plan`, `az account show`,
+`az account set --subscription <id>`, `az group list|show`, `az resource list|show`,
+`az deployment ... --mode Incremental`, `az stack ... --action-on-unmanage detachAll`,
+`python -m azure.cli account show`, `azd auth login`, `azd up|deploy|env list`, `git`, `node`, `npm`
+and `mvn` commands, `echo hello`, `git commit -F msg.txt`, and lookalikes such as `git destroy-branch`,
 `git commit -m "fix destroy handling"`, `echo destroy`, `docker compose down` or `echo $(date) down`.
 Computed values used as data stay allowed: `echo "$a $b"`, `git commit -m "$x $y"`, `$a -eq $b` and
 `if ($LASTEXITCODE -ne 0) { exit 1 }` in PowerShell, `& $tf validate`, `xargs -0 grep terraform`,
@@ -183,7 +198,7 @@ Computed values used as data stay allowed: `echo "$a $b"`, `git commit -m "$x $y
     (use `-out=$PLAN`, `-var name=$X` or `$DIR/x.tfplan` instead);
   - `az $G delete`, `az $A $B`, `az $ARGS`, `az group --name $RG`, `azd $CMD`, and
     `azd --unknown-flag $X up`;
-  - any `xargs`/`parallel`/`rush`/`gargs` that dispatches `terraform`, `tofu`, `az` or `azd`, including
+  - any `xargs`/`parallel`/`rush`/`gargs` that dispatches `terraform`, `tofu`, `terragrunt`, `az` or `azd`, including
     harmless ones, and text that merely mentions it (`echo "do not use xargs terraform"`);
   - a word starting with `@name`/`@(` (PowerShell splat), cmd `%i`/`%%i` and `!VAR!` in those argument
     positions.
@@ -220,11 +235,7 @@ Computed values used as data stay allowed: `echo "$a $b"`, `git commit -m "$x $y
 - The CLI itself cannot be driven from the unit tests, so live behaviour is only confirmed by the
   M0-02 check below.
 
-Deferred to #20 (not covered here): `Start-Process terraform -ArgumentList ...` (array form),
-`az rest --method delete`, `az resource delete`, `Remove-AzResource`, `az deployment group create
---mode Complete`, `az stack ... --action-on-unmanage deleteAll`, Docker-wrapped Terraform with an
-image tag, `python -m azure.cli`, `terragrunt destroy`, `pwsh -EncodedCommand`/`-enc`, and string
-concatenation obfuscation beyond the forms listed under "What it blocks".
+Still deferred: string-concatenation obfuscation beyond the forms listed under "What it blocks".
 
 ## Logging mode (opt-in)
 
