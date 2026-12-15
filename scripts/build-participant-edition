@@ -1,0 +1,502 @@
+#!/usr/bin/env node
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+
+const FIXED_DATE = '2024-01-01T00:00:00Z';
+const RELEASE_TAG_REGEX = /^v\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/;
+const OPTIONAL_BRANCHES = ['solution', 'checkpoint/module-2', 'checkpoint/module-3', 'checkpoint/module-4', 'checkpoint/module-5'];
+const EXCLUDED_PREFIXES = ['.squad/', '.copilot/', '.github/hooks/', 'docs/build/'];
+const EXCLUDED_EXACT = new Set([
+  'SQUAD_BOOTSTRAP.md',
+  'KICKOFF_PROMPT.md',
+  '.github/agents/squad.agent.md',
+  '.github/workflows/sync-squad-labels.yml',
+]);
+const SQUAD_WORKFLOW_REGEX = /^\.github\/workflows\/squad-.*\.ya?ml$/i;
+const ROOT_GITATTRIBUTES = `# Line endings: LF in every working copy on every OS; CRLF only for Windows batch files
+* text=auto eol=lf
+*.[cC][mM][dD] text eol=crlf
+*.[bB][aA][tT] text eol=crlf
+`;
+const PARTICIPANT_FACING_PATH_REGEX = /^(README\.md|docs\/|\.github\/)/;
+const SQUAD_REFERENCE_REGEX = /\bsquad\b|(?:^|[\\/])\.squad(?:[\\/]|$)/i;
+const EMPTY_BUFFER = Buffer.alloc(0);
+
+function usage() {
+  return [
+    'Usage: node scripts/build-participant-edition --output <absolute-path> [options]',
+    '',
+    'Options:',
+    '  --source <path>          Source repository (default: current directory)',
+    '  --output <path>          Output bare repository path (required)',
+    '  --force                  Remove output path first if it exists',
+    '  --skip-release-check     Build without running release checks',
+    '  --help                   Show this help',
+  ].join('\n');
+}
+
+function parseArgs(argv) {
+  const parsed = {
+    source: process.cwd(),
+    output: '',
+    force: false,
+    skipReleaseCheck: false,
+  };
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index];
+    if (arg === '--help') return { help: true };
+    if (arg === '--force') {
+      parsed.force = true;
+      continue;
+    }
+    if (arg === '--skip-release-check') {
+      parsed.skipReleaseCheck = true;
+      continue;
+    }
+    if (arg === '--source' || arg === '--output') {
+      const value = argv[index + 1];
+      if (!value) throw new Error(`Missing value after ${arg}`);
+      parsed[arg.slice(2)] = value;
+      index += 1;
+      continue;
+    }
+    throw new Error(`Unknown option: ${arg}`);
+  }
+  if (!parsed.output) throw new Error('Missing required --output argument');
+  if (!path.isAbsolute(parsed.output)) throw new Error('--output must be an absolute path');
+  return parsed;
+}
+
+function runCommand(command, args, options = {}) {
+  const result = spawnSync(command, args, {
+    cwd: options.cwd,
+    env: options.env ? { ...process.env, ...options.env } : process.env,
+    encoding: options.encoding ?? 'utf8',
+    maxBuffer: options.maxBuffer ?? 1024 * 1024 * 32,
+  });
+  if (result.error) throw result.error;
+  if (result.status !== 0) {
+    const output = `${result.stdout || ''}${result.stderr || ''}`.trim();
+    const location = options.cwd ? ` (cwd: ${options.cwd})` : '';
+    throw new Error(`${command} ${args.join(' ')} failed${location}${output ? `\n${output}` : ''}`);
+  }
+  return result;
+}
+
+function runGit(repoPath, args, options = {}) {
+  return runCommand('git', ['-C', repoPath, ...args], options);
+}
+
+function runBareGit(gitDirPath, args, options = {}) {
+  return runCommand('git', ['--git-dir', gitDirPath, ...args], options);
+}
+
+function gitOutput(repoPath, args, options = {}) {
+  return runGit(repoPath, args, options).stdout;
+}
+
+function bareGitOutput(gitDirPath, args, options = {}) {
+  return runBareGit(gitDirPath, args, options).stdout;
+}
+
+function listRefs(repoPath, category, pattern = '*') {
+  const output = gitOutput(repoPath, ['for-each-ref', '--format=%(refname:short)', `refs/${category}/${pattern}`]);
+  return output
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .sort();
+}
+
+function resolveBranch(repoPath, branchName) {
+  const candidates = [`refs/remotes/origin/${branchName}`, `refs/heads/${branchName}`];
+  for (const candidate of candidates) {
+    try {
+      const output = gitOutput(repoPath, ['rev-parse', '--verify', `${candidate}^{commit}`]).trim();
+      if (output) return { branchName, sourceRef: candidate, sourceCommit: output };
+    } catch {
+      // Optional branch may not exist yet.
+    }
+  }
+  return null;
+}
+
+function isExcludedPath(relativePath) {
+  if (EXCLUDED_EXACT.has(relativePath)) return true;
+  if (EXCLUDED_PREFIXES.some((prefix) => relativePath.startsWith(prefix))) return true;
+  if (SQUAD_WORKFLOW_REGEX.test(relativePath)) return true;
+  if (relativePath.startsWith('.github/skills/')) {
+    return !relativePath.startsWith('.github/skills/functions-migration-standards/');
+  }
+  if (relativePath.startsWith('.copilot/skills/')) return true;
+  return false;
+}
+
+function stripMaintainerOnlyBlocks(text) {
+  const stripped = text.replace(/\n?<!--\s*maintainer-only:start\s*-->[\s\S]*?<!--\s*maintainer-only:end\s*-->\n?/gi, '\n');
+  return normalizeText(stripped);
+}
+
+function stripSquadLines(text) {
+  const kept = [];
+  for (const line of text.split(/\r?\n/)) {
+    if (/squad/i.test(line)) continue;
+    kept.push(line);
+  }
+  const compact = [];
+  for (const line of kept) {
+    const empty = line.trim() === '';
+    if (empty && compact[compact.length - 1] === '') continue;
+    compact.push(empty ? '' : line);
+  }
+  while (compact.length > 0 && compact[compact.length - 1] === '') compact.pop();
+  return `${compact.join('\n')}\n`;
+}
+
+function normalizeText(text) {
+  const unix = text.replace(/\r\n/g, '\n');
+  return unix.endsWith('\n') ? unix : `${unix}\n`;
+}
+
+function transformJson(pathname, rawBuffer) {
+  const text = rawBuffer.toString('utf8');
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch (error) {
+    throw new Error(`Failed to parse JSON in ${pathname}: ${error.message}`);
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return rawBuffer;
+  if (pathname === '.mcp.json') {
+    if (parsed.mcpServers && typeof parsed.mcpServers === 'object' && !Array.isArray(parsed.mcpServers)) {
+      delete parsed.mcpServers.squad_state;
+    }
+  }
+  if (pathname === '.vscode/settings.json') {
+    if (
+      Object.prototype.hasOwnProperty.call(parsed, 'chat.newSession.defaultMode') &&
+      typeof parsed['chat.newSession.defaultMode'] === 'string' &&
+      /squad/i.test(parsed['chat.newSession.defaultMode'])
+    ) {
+      delete parsed['chat.newSession.defaultMode'];
+    }
+    if (Object.keys(parsed).length === 0) return null;
+  }
+  return Buffer.from(`${JSON.stringify(parsed, null, 2)}\n`, 'utf8');
+}
+
+function transformFile(pathname, rawBuffer) {
+  if (pathname === 'README.md') return Buffer.from(stripMaintainerOnlyBlocks(rawBuffer.toString('utf8')), 'utf8');
+  if (pathname === '.gitignore' || pathname === '.gitattributes') return Buffer.from(stripSquadLines(rawBuffer.toString('utf8')), 'utf8');
+  if (pathname === '.mcp.json' || pathname === '.vscode/settings.json') return transformJson(pathname, rawBuffer);
+  return rawBuffer;
+}
+
+function assertSafeRelativePath(relativePath) {
+  if (!relativePath || typeof relativePath !== 'string') throw new Error('Encountered an empty path in source tree');
+  if (relativePath.includes('\0')) throw new Error(`Path contains NUL byte: ${relativePath}`);
+  if (relativePath.includes('\\')) throw new Error(`Path contains backslash: ${relativePath}`);
+  if (relativePath.startsWith('/')) throw new Error(`Path is absolute: ${relativePath}`);
+  const segments = relativePath.split('/');
+  if (segments.some((segment) => segment === '' || segment === '.' || segment === '..')) {
+    throw new Error(`Path escapes the output root: ${relativePath}`);
+  }
+}
+
+function safeJoinUnderRoot(rootPath, relativePath) {
+  const targetPath = path.resolve(rootPath, ...relativePath.split('/'));
+  const normalizedRoot = path.resolve(rootPath);
+  const rootPrefix = normalizedRoot.endsWith(path.sep) ? normalizedRoot : `${normalizedRoot}${path.sep}`;
+  if (targetPath !== normalizedRoot && !targetPath.startsWith(rootPrefix)) {
+    throw new Error(`Refusing to write outside output directory: ${relativePath}`);
+  }
+  return targetPath;
+}
+
+function ensureDirectoryChain(rootPath, relativePath) {
+  const parentRelative = path.dirname(relativePath);
+  if (parentRelative === '.' || parentRelative === path.sep) return;
+  const parts = parentRelative.split(path.sep).filter(Boolean);
+  let current = rootPath;
+  for (const part of parts) {
+    current = path.join(current, part);
+    if (!current.startsWith(path.resolve(rootPath))) {
+      throw new Error(`Refusing to create directory outside output root: ${current}`);
+    }
+    if (fs.existsSync(current)) {
+      const stats = fs.lstatSync(current);
+      if (stats.isSymbolicLink()) throw new Error(`Refusing to traverse symlink directory: ${current}`);
+      if (!stats.isDirectory()) throw new Error(`Refusing to write through non-directory path: ${current}`);
+      continue;
+    }
+    fs.mkdirSync(current);
+  }
+}
+
+function clearWorkingTree(workTreePath) {
+  for (const entry of fs.readdirSync(workTreePath, { withFileTypes: true })) {
+    if (entry.name === '.git') continue;
+    fs.rmSync(path.join(workTreePath, entry.name), { recursive: true, force: true });
+  }
+}
+
+function writeSnapshot(workTreePath, fileMap) {
+  clearWorkingTree(workTreePath);
+  const relativePaths = [...fileMap.keys()].sort((left, right) => left.localeCompare(right));
+  for (const relativePath of relativePaths) {
+    assertSafeRelativePath(relativePath);
+    const nativeRelativePath = relativePath.split('/').join(path.sep);
+    const absolutePath = safeJoinUnderRoot(workTreePath, relativePath);
+    ensureDirectoryChain(workTreePath, nativeRelativePath);
+    if (fs.existsSync(absolutePath) && fs.lstatSync(absolutePath).isSymbolicLink()) {
+      throw new Error(`Refusing to overwrite symlink: ${relativePath}`);
+    }
+    fs.writeFileSync(absolutePath, fileMap.get(relativePath));
+  }
+}
+
+function parseTreeEntries(rawBuffer) {
+  const text = rawBuffer.toString('utf8');
+  const entries = [];
+  for (const item of text.split('\0')) {
+    if (!item) continue;
+    const tabIndex = item.indexOf('\t');
+    if (tabIndex < 0) throw new Error(`Invalid ls-tree output entry: ${item}`);
+    const metadata = item.slice(0, tabIndex).split(/\s+/);
+    if (metadata.length !== 3) throw new Error(`Invalid ls-tree metadata: ${item}`);
+    const [mode, kind, objectId] = metadata;
+    const relativePath = item.slice(tabIndex + 1);
+    entries.push({ mode, kind, objectId, relativePath });
+  }
+  return entries;
+}
+
+function buildSnapshotForSourceCommit(sourceRepoPath, sourceCommit, options) {
+  const entries = parseTreeEntries(
+    gitOutput(sourceRepoPath, ['ls-tree', '-r', '-z', sourceCommit], { encoding: null }),
+  );
+  const files = new Map();
+  let sourceFileCount = 0;
+  for (const entry of entries) {
+    assertSafeRelativePath(entry.relativePath);
+    if (entry.mode === '160000' || entry.kind === 'commit') {
+      throw new Error(`Submodules are not allowed in participant edition output (${entry.relativePath})`);
+    }
+    if (entry.mode === '120000') {
+      throw new Error(`Symlinks are not allowed in participant edition output (${entry.relativePath})`);
+    }
+    if (entry.kind !== 'blob') throw new Error(`Unsupported git object type "${entry.kind}" at ${entry.relativePath}`);
+    if (isExcludedPath(entry.relativePath)) continue;
+    sourceFileCount += 1;
+    const blob = gitOutput(sourceRepoPath, ['cat-file', 'blob', entry.objectId], { encoding: null });
+    const transformed = transformFile(entry.relativePath, blob);
+    if (transformed === null) continue;
+    files.set(entry.relativePath, transformed);
+  }
+  if (!files.has('.gitattributes')) files.set('.gitattributes', options.rootGitattributesBuffer);
+  return { files, sourceFileCount };
+}
+
+function commitWithFixedMetadata(workRepoPath, message) {
+  runGit(workRepoPath, ['add', '--all']);
+  runGit(
+    workRepoPath,
+    ['commit', '--quiet', '--allow-empty', '--message', message],
+    {
+      env: {
+        GIT_AUTHOR_NAME: 'Participant Edition Builder',
+        GIT_AUTHOR_EMAIL: 'builder@example.com',
+        GIT_AUTHOR_DATE: FIXED_DATE,
+        GIT_COMMITTER_NAME: 'Participant Edition Builder',
+        GIT_COMMITTER_EMAIL: 'builder@example.com',
+        GIT_COMMITTER_DATE: FIXED_DATE,
+      },
+    },
+  );
+  return gitOutput(workRepoPath, ['rev-parse', 'HEAD']).trim();
+}
+
+function readUtf8FileSafely(filePath) {
+  const content = fs.readFileSync(filePath);
+  if (content.includes(0)) return '';
+  return content.toString('utf8');
+}
+
+function runCheckAgnostic(repositoryPath, branchName) {
+  const checkerPath = path.join(repositoryPath, 'scripts', 'check-agnostic');
+  if (!fs.existsSync(checkerPath)) throw new Error(`Branch ${branchName} is missing scripts/check-agnostic`);
+  runCommand(process.execPath, ['scripts/check-agnostic', '--participant-edition'], { cwd: repositoryPath });
+}
+
+function runParticipantFacingSquadCheck(repositoryPath, branchName) {
+  const trackedFiles = runGit(repositoryPath, ['ls-files']).stdout
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const matches = [];
+  for (const relativePath of trackedFiles) {
+    if (!PARTICIPANT_FACING_PATH_REGEX.test(relativePath)) continue;
+    const text = readUtf8FileSafely(path.join(repositoryPath, ...relativePath.split('/')));
+    if (!text) continue;
+    if (SQUAD_REFERENCE_REGEX.test(text)) {
+      matches.push(relativePath);
+    }
+  }
+  if (matches.length > 0) {
+    throw new Error(
+      `Participant-facing reference check failed for branch ${branchName}: found Squad references in ${matches.join(', ')}`,
+    );
+  }
+}
+
+function runReleaseChecks(bareRepoPath, workingRepoPath, branches) {
+  const refs = runBareGit(bareRepoPath, ['show-ref', '--heads', '--tags']).stdout
+    .split(/\r?\n/)
+    .filter(Boolean)
+    .map((line) => line.trim().split(/\s+/)[1]);
+  const allowedHeads = new Set(branches.map((entry) => `refs/heads/${entry.branchName}`));
+  for (const ref of refs) {
+    if (ref.startsWith('refs/heads/') && !allowedHeads.has(ref)) {
+      throw new Error(`Release check failed: disallowed branch ref ${ref}`);
+    }
+    if (ref.startsWith('refs/tags/')) {
+      const tagName = ref.slice('refs/tags/'.length);
+      if (!RELEASE_TAG_REGEX.test(tagName)) {
+        throw new Error(`Release check failed: disallowed tag ref ${ref}`);
+      }
+    }
+  }
+  const noteRefs = runBareGit(bareRepoPath, ['for-each-ref', '--format=%(refname)', 'refs/notes']).stdout
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (noteRefs.length > 0) throw new Error(`Release check failed: notes refs found (${noteRefs.join(', ')})`);
+
+  for (const branch of branches) {
+    runGit(workingRepoPath, ['checkout', '--quiet', branch.branchName]);
+    runParticipantFacingSquadCheck(workingRepoPath, branch.branchName);
+    runCheckAgnostic(workingRepoPath, branch.branchName);
+  }
+}
+
+function ensureOutputDirectory(outputPath, force) {
+  if (fs.existsSync(outputPath)) {
+    if (!force) throw new Error(`Output path already exists: ${outputPath} (pass --force to replace it)`);
+    fs.rmSync(outputPath, { recursive: true, force: true });
+  }
+  fs.mkdirSync(outputPath, { recursive: true });
+}
+
+function buildParticipantEdition(config) {
+  const sourceRepoPath = path.resolve(config.source);
+  const outputRepoPath = path.resolve(config.output);
+
+  runGit(sourceRepoPath, ['rev-parse', '--is-inside-work-tree']);
+  const mainRef = resolveBranch(sourceRepoPath, 'main');
+  if (!mainRef) throw new Error('Unable to resolve source branch "main"');
+  const optionalRefs = OPTIONAL_BRANCHES.map((branch) => resolveBranch(sourceRepoPath, branch)).filter(Boolean);
+  const branchRefs = [mainRef, ...optionalRefs];
+
+  const releaseTags = listRefs(sourceRepoPath, 'tags').filter((tag) => RELEASE_TAG_REGEX.test(tag));
+  ensureOutputDirectory(outputRepoPath, config.force);
+  runCommand('git', ['init', '--quiet', '--bare', outputRepoPath], { cwd: sourceRepoPath });
+
+  const workRepoPath = path.join(outputRepoPath, '.build-work');
+  fs.mkdirSync(workRepoPath, { recursive: true });
+  runCommand('git', ['init', '--quiet', '--initial-branch=build-main', workRepoPath], { cwd: sourceRepoPath });
+  runGit(workRepoPath, ['config', 'user.name', 'Participant Edition Builder']);
+  runGit(workRepoPath, ['config', 'user.email', 'builder@example.com']);
+  runGit(workRepoPath, ['remote', 'add', 'participant-output', outputRepoPath]);
+
+  const mainSnapshot = buildSnapshotForSourceCommit(sourceRepoPath, mainRef.sourceCommit, {
+    rootGitattributesBuffer: Buffer.from(ROOT_GITATTRIBUTES, 'utf8'),
+  });
+  const rootGitattributesBuffer = mainSnapshot.files.get('.gitattributes') || Buffer.from(ROOT_GITATTRIBUTES, 'utf8');
+  writeSnapshot(workRepoPath, new Map([['.gitattributes', rootGitattributesBuffer]]));
+  const rootCommit = commitWithFixedMetadata(workRepoPath, 'Participant edition baseline');
+
+  const builtCommits = new Map();
+  const buildSummaries = [];
+
+  function materializeCommit(label, sourceCommit) {
+    if (builtCommits.has(sourceCommit)) return builtCommits.get(sourceCommit);
+    runGit(workRepoPath, ['checkout', '--quiet', '--detach', rootCommit]);
+    const snapshot = buildSnapshotForSourceCommit(sourceRepoPath, sourceCommit, { rootGitattributesBuffer });
+    writeSnapshot(workRepoPath, snapshot.files);
+    const commit = commitWithFixedMetadata(workRepoPath, `Participant edition snapshot (${label})`);
+    builtCommits.set(sourceCommit, commit);
+    buildSummaries.push({ label, sourceCommit, outputCommit: commit, sourceFiles: snapshot.sourceFileCount, outputFiles: snapshot.files.size });
+    return commit;
+  }
+
+  const builtBranches = [];
+  for (const branchRef of branchRefs) {
+    const outputCommit = materializeCommit(branchRef.branchName, branchRef.sourceCommit);
+    runGit(workRepoPath, ['branch', '--force', branchRef.branchName, outputCommit]);
+    builtBranches.push({ ...branchRef, outputCommit });
+  }
+
+  for (const tagName of releaseTags) {
+    const tagCommit = gitOutput(sourceRepoPath, ['rev-list', '-n', '1', tagName]).trim();
+    const outputCommit = materializeCommit(`tag:${tagName}`, tagCommit);
+    runGit(workRepoPath, ['tag', '--force', tagName, outputCommit]);
+  }
+
+  const pushRefs = [
+    ...builtBranches.map((branch) => `refs/heads/${branch.branchName}:refs/heads/${branch.branchName}`),
+    ...releaseTags.map((tagName) => `refs/tags/${tagName}:refs/tags/${tagName}`),
+  ];
+  runGit(workRepoPath, ['push', '--quiet', '--force', 'participant-output', ...pushRefs]);
+
+  if (!config.skipReleaseCheck) runReleaseChecks(outputRepoPath, workRepoPath, builtBranches);
+  fs.rmSync(workRepoPath, { recursive: true, force: true });
+
+  const inputMainFileCount = parseTreeEntries(gitOutput(sourceRepoPath, ['ls-tree', '-r', '-z', mainRef.sourceCommit], { encoding: null })).length;
+  const outputMainFileCount = parseTreeEntries(
+    bareGitOutput(outputRepoPath, ['ls-tree', '-r', '-z', builtBranches[0].outputCommit], { encoding: null }),
+  ).length;
+
+  return {
+    outputRepoPath,
+    builtBranches: builtBranches.map((entry) => entry.branchName),
+    releaseTags,
+    inputMainFileCount,
+    outputMainFileCount,
+    summaries: buildSummaries,
+  };
+}
+
+function main(argv = process.argv.slice(2), io = { out: console.log, err: console.error }) {
+  try {
+    const args = parseArgs(argv);
+    if (args.help) {
+      io.out(usage());
+      return 0;
+    }
+    const result = buildParticipantEdition(args);
+    io.out(`Participant edition built at ${result.outputRepoPath}`);
+    io.out(`Branches: ${result.builtBranches.join(', ')}`);
+    io.out(`Release tags: ${result.releaseTags.length === 0 ? '(none)' : result.releaseTags.join(', ')}`);
+    io.out(`Main file count: ${result.inputMainFileCount} in -> ${result.outputMainFileCount} out`);
+    return 0;
+  } catch (error) {
+    io.err(`build-participant-edition: ${error.message}`);
+    return 1;
+  }
+}
+
+if (require.main === module) process.exitCode = main();
+
+module.exports = {
+  buildParticipantEdition,
+  isExcludedPath,
+  main,
+  parseArgs,
+  safeJoinUnderRoot,
+  stripMaintainerOnlyBlocks,
+  stripSquadLines,
+  transformFile,
+};

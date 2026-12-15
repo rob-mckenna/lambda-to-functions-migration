@@ -5,10 +5,42 @@ Repository checks and helper scripts, run locally and in CI.
 | Script | Purpose |
 |---|---|
 | `check-agnostic` | Fails on customer-specific or sensitive-looking content (email addresses, GUIDs, SharePoint and internal host names, AWS account IDs, ARNs, key and token patterns, and your private denylist) |
-| `build-participant-edition` | Builds the participant edition of this repository (placeholder: arrives with the repository's CI) |
+| `build-participant-edition` | Builds a local bare Git repository for the participant edition, with a fresh deterministic history and release checks |
 | `docs-check.mjs` | Markdown lint and link checks (see [Documentation quality checks](#documentation-quality-checks)) |
 
 Other helpers are added here as CI needs them.
+
+## `build-participant-edition`
+
+Node.js built-ins only (plus `git` on `PATH`). Run from inside the source repository:
+
+```shell
+node scripts/build-participant-edition --output <absolute-path-to-bare-repo>
+```
+
+### What it does
+
+- Builds a **fresh-history** participant repository at the output path (`git init --bare`), never pushing anywhere.
+- Keeps only the allowed branches when they exist (`main` required; `solution` and `checkpoint/module-2..5` optional).
+- Keeps only release tags matching `v<semver>`.
+- Removes the participant-edition exclusions from §10 (including `.squad/`, Squad workflows/skills/agent, `.copilot/`,
+  `docs/build/`, `SQUAD_BOOTSTRAP.md`, `KICKOFF_PROMPT.md`, and `.github/hooks/`).
+- Strips maintainer-only blocks from `README.md` (`<!-- maintainer-only:start -->` … `<!-- maintainer-only:end -->`).
+- Strips Squad lines/settings from `.gitignore`, `.gitattributes`, `.mcp.json`, and `.vscode/settings.json`
+  (deletes `settings.json` if it becomes empty).
+- Rejects symlinks and submodules, and refuses writes outside the output directory.
+- Runs release checks unless `--skip-release-check` is set:
+  - participant-facing files contain no `Squad` references;
+  - `node scripts/check-agnostic --participant-edition` passes for every published branch.
+
+### Options
+
+| Option | Meaning |
+|---|---|
+| `--source <path>` | Source repository path (default current directory) |
+| `--output <path>` | Absolute path for the output bare repository (required) |
+| `--force` | Remove the output path first if it exists |
+| `--skip-release-check` | Build only; skip post-build release checks |
 
 ## Documentation quality checks
 
