@@ -64,7 +64,17 @@ const PWSH_VALUE_FLAGS = new Set([
   'windowstyle', 'w', 'configurationname', 'config', 'settingsfile', 'settings', 'version', 'v', 'psconsolefile',
   'custompipename', 'encodedcommand', 'e', 'ec', 'encodedarguments', 'ea',
 ]);
-const PWSH_ENCODED_FLAGS = new Set(['encodedcommand', 'enc', 'e', 'ec']);
+// pwsh binds any prefix of a parameter name (`-enco`, `-encodedc`) and `-ec` is the alias; the `ex...`
+// prefixes belong to -ExecutionPolicy and are not encoded. `-e` alone is pwsh's documented alias.
+const ENCODED_COMMAND = 'encodedcommand';
+const PWSH_ENCODED_FLAGS = new Set([...Array.from(ENCODED_COMMAND, (_, i) => ENCODED_COMMAND.slice(0, i + 1)), 'ec']);
+const ENCODED_FLAG_SEARCH = new RegExp(
+  `(?<!\\w)[-/\\u2013\\u2014\\u2015](?:${[...PWSH_ENCODED_FLAGS].sort((a, b) => b.length - a.length).join('|')})(?![a-z])`,
+);
+// Options that take no value, and the options that end pwsh's own option parsing: what follows -File
+// or -Command belongs to the script or the command, not to pwsh.
+const PWSH_SWITCHES = ['noprofile', 'nologo', 'noninteractive', 'noexit', 'sta', 'mta', 'login', 'l'];
+const PWSH_STOP_OPTIONS = ['command', 'commandwithargs', 'cwa', 'file'];
 
 // Run-time expansions in cmd: `%VAR%` and `!VAR!` (delayed expansion, /v:on) including the substring and
 // replacement modifiers (`!VAR:~0,9!`, `%VAR:old=new%`), `%i`/`%%i` for-loop variables, and, conservatively,
@@ -219,9 +229,10 @@ function exeName(value) {
   return noTag.toLowerCase().replace(/\.(exe|cmd|bat|com|ps1|sh)$/, '');
 }
 
-// python, python3, python3.12, python3.13t, pythonw, py, pyw, pypy3 (path and .exe are already stripped by exeName).
+// python, python3, python3.12, python3.13t, python3.13d, python3-dbg, python3.13-dbg (Debian/Ubuntu debug builds),
+// pythonw, py, pyw, pypy3 (path and .exe are already stripped by exeName). `python3-config` is not an interpreter.
 function isPythonName(name) {
-  return /^(?:py(?:thon)?w?|pypy)(?:\d+(?:\.\d+)*[a-z]{0,2})?$/.test(name);
+  return /^(?:py(?:thon)?w?|pypy)(?:\d+(?:\.\d+)*[a-z]{0,2})?(?:-dbg)?$/.test(name);
 }
 
 function positionalTokens(args, valueFlags, assumeValue) {
@@ -487,11 +498,59 @@ function evaluateAz(args) {
   return ALLOW;
 }
 
+// Terragrunt's own options (`--all`, `--non-interactive`, `--terragrunt-working-dir DIR`) start with `--`;
+// everything else belongs to the Terraform command it runs. Options in the first set take a value; the
+// second set are known switches. An option in neither set is read both ways (it takes a value, or it does not).
+// Hand-kept: re-check against `terragrunt --help` whenever the pinned Terragrunt version changes.
+const TERRAGRUNT_VALUE_FLAGS = new Set([
+  'working-dir', 'config', 'tf-path', 'download-dir', 'source', 'source-map', 'iam-role', 'include-dir', 'exclude-dir',
+  'queue-include-dir', 'queue-exclude-dir', 'parallelism', 'log-level', 'log-format', 'strict-control', 'experiment',
+  'auth-provider-cmd', 'out-dir', 'json-out-dir',
+]);
+const TERRAGRUNT_SWITCH_FLAGS = new Set([
+  'all', 'graph', 'non-interactive', 'no-color', 'no-auto-init', 'no-auto-retry', 'ignore-dependency-errors',
+  'ignore-external-dependencies', 'include-external-dependencies', 'ignore-dependency-order', 'check', 'debug',
+  'strict-mode', 'log-disable', 'log-show-abs-paths', 'backend-bootstrap',
+]);
+// Words that only select how Terragrunt runs the Terraform command that follows (`run-all`, `run --all`, `stack run`).
+const TERRAGRUNT_RUNNER_WORDS = new Set(['run-all', 'run', 'stack']);
+const TERRAGRUNT_LITERAL_DESTROY = new Set(['destroy', 'destroy-all']);
+
+function terragruntFlagName(text) {
+  return text.replace(/^-+/, '').split('=')[0].toLowerCase().replace(/^terragrunt-/, '');
+}
+
+// The arguments Terraform receives from a Terragrunt command line, in two readings of the options Terragrunt
+// does not know: valueless, or taking the next word. Runner words and `--` are removed.
+function terragruntForwardedArguments(args, unknownTakesValue) {
+  const kept = [];
+  for (let i = 0; i < args.length; i += 1) {
+    const text = args[i].text;
+    if (text === '--') {
+      continue;
+    }
+    if (text.startsWith('--') && !/^--destroy(?:=|$)/i.test(text)) {
+      const name = terragruntFlagName(text);
+      const takesValue = TERRAGRUNT_VALUE_FLAGS.has(name) || (unknownTakesValue && !TERRAGRUNT_SWITCH_FLAGS.has(name));
+      if (takesValue && !text.includes('=')) {
+        i += 1;
+      }
+      continue;
+    }
+    kept.push(args[i]);
+  }
+  let first = 0;
+  while (first < kept.length && !kept[first].dynamic && TERRAGRUNT_RUNNER_WORDS.has(kept[first].text.toLowerCase())) {
+    first += 1;
+  }
+  return kept.slice(first);
+}
+
 function evaluateTerragrunt(args) {
   for (const pos of positionalVariants(args, new Set())) {
     const first = pos[0];
     const second = pos[1];
-    if (first && canBe(first, 'destroy')) {
+    if (first && [...TERRAGRUNT_LITERAL_DESTROY].some((word) => canBe(first, word))) {
       return deny(
         first.dynamic
           ? `Blocked Terragrunt: the subcommand is generated at run time and could be destroy.${DYNAMIC_REASON}`
@@ -504,6 +563,14 @@ function evaluateTerragrunt(args) {
           ? `Blocked Terragrunt: a word of \`run-all destroy\` is generated at run time.${DYNAMIC_REASON}`
           : 'Blocked destructive Terragrunt command: run-all destroy. Destroying infrastructure is human-only (guardrail 9).',
       );
+    }
+  }
+  // Terragrunt forwards the Terraform command (`run --all destroy`, `run -- apply`, `stack run plan -destroy`),
+  // so it gets the Terraform rules: destroy, -destroy, and apply without a saved plan.
+  for (const unknownTakesValue of [false, true]) {
+    const verdict = evaluateTerraform(terragruntForwardedArguments(args, unknownTakesValue));
+    if (verdict.deny) {
+      return deny(`Blocked Terragrunt command that runs Terraform. ${verdict.reason}`);
     }
   }
   return ALLOW;
@@ -701,16 +768,32 @@ function shellOf(exe) {
   return exe === 'cmd' ? 'cmd' : null;
 }
 
+// A pwsh option: `-Name`, `--Name`, `/Name` (also with a typographic dash, which PowerShell accepts), optionally
+// `:value`/`=value` attached. A `/` path (`/usr/bin/x.ps1`) is not an option.
+const PWSH_OPTION = /^(?:[-\u2013\u2014\u2015]+|\/)([A-Za-z?][\w?-]*)([:=].*)?$/s;
+
+// Does pwsh get an encoded command through the options it parses itself? Parsing ends at -File/-Command
+// (what follows belongs to the script or the command) and at the first word that is not an option or an option's value.
+// An option not known to be a switch is assumed to take the next word, so a value is never mistaken for the script.
 function hasPowerShellEncodedFlag(args) {
+  let expectValue = false;
   for (const arg of args) {
-    if (!arg.text.startsWith('-')) {
+    const option = PWSH_OPTION.exec(arg.text);
+    if (!option) {
+      if (!expectValue) {
+        return false;
+      }
+      expectValue = false;
       continue;
     }
-    const [namePart] = arg.text.replace(/^-+/, '').split('=');
-    const [name] = namePart.split(':');
-    if (PWSH_ENCODED_FLAGS.has(name.toLowerCase())) {
+    const name = option[1].toLowerCase();
+    if (PWSH_ENCODED_FLAGS.has(name)) {
       return true;
     }
+    if (PWSH_STOP_OPTIONS.some((stop) => stop.startsWith(name))) {
+      return false;
+    }
+    expectValue = option[2] === undefined && !PWSH_SWITCHES.some((flag) => flag.startsWith(name));
   }
   return false;
 }
@@ -753,16 +836,26 @@ function resolveStartProcessParam(name) {
 // Reads one Start-Process invocation (tokens from..to): the program and the words passed to it, from
 // named parameters (also abbreviated, or `-Name:value`) and positional ones (FilePath, then ArgumentList).
 // `complete` is false when anything could not be bound with certainty, in which case the caller must not
-// treat the program as handled.
+// treat the program as handled. `computed` is true when the program or one of its words is generated at run
+// time: the words are then evaluated from `argumentSources` (the original tokens, each from `offset`) so that
+// their computed parts survive, instead of being flattened into text.
 function analyzeStartProcess(tokens, from, to) {
   let complete = true;
   let target = null;
   let targetIndex = -1;
+  let targetSource = null;
   let targetBound = false;
   let argumentsBound = false;
   let arrayUsed = false;
+  let computed = false;
   const argumentWords = [];
+  const argumentSources = [];
   const positional = [];
+  const addArguments = (token, offset) => {
+    argumentWords.push(...splitArgumentWords(token.text.slice(offset)));
+    argumentSources.push({ token, offset });
+    computed = computed || isComputedToken(token);
+  };
 
   for (let j = from; j < to; j += 1) {
     const current = tokens[j];
@@ -785,6 +878,8 @@ function analyzeStartProcess(tokens, from, to) {
 
     let value = colon === -1 ? '' : body.slice(colon + 1);
     let valueIndex = -1;
+    let valueToken = current;
+    let valueOffset = colon === -1 ? 0 : colon + 2;
     if (value === '') {
       if (j + 1 >= to) {
         complete = false;
@@ -792,6 +887,8 @@ function analyzeStartProcess(tokens, from, to) {
       }
       j += 1;
       valueIndex = j;
+      valueToken = tokens[j];
+      valueOffset = 0;
       value = tokens[j].text;
     }
     if (kind === 'target') {
@@ -799,18 +896,21 @@ function analyzeStartProcess(tokens, from, to) {
       targetBound = true;
       target = value;
       targetIndex = valueIndex;
+      targetSource = { token: valueToken, offset: valueOffset };
+      computed = computed || isComputedToken(valueToken);
     } else if (kind === 'arguments') {
       complete = complete && !argumentsBound;
       argumentsBound = true;
       if (value === '@' && valueIndex !== -1) {
         // @( ... ): the parentheses are gone by now, so the words up to the next parameter are the array.
+        // The `@` itself is marked computed by the lexer (splatting), but it only opens the array.
         arrayUsed = true;
         while (j + 1 < to && (tokens[j + 1].quoted || !tokens[j + 1].text.startsWith('-'))) {
           j += 1;
-          argumentWords.push(...splitArgumentWords(tokens[j].text));
+          addArguments(tokens[j], 0);
         }
       } else {
-        argumentWords.push(...splitArgumentWords(value));
+        addArguments(valueToken, valueOffset);
       }
     }
   }
@@ -819,20 +919,45 @@ function analyzeStartProcess(tokens, from, to) {
   if (!targetBound && next < positional.length) {
     targetIndex = positional[next];
     target = tokens[targetIndex].text;
+    targetSource = { token: tokens[targetIndex], offset: 0 };
+    computed = computed || isComputedToken(tokens[targetIndex]);
     next += 1;
   }
   for (; next < positional.length; next += 1) {
-    argumentWords.push(...splitArgumentWords(tokens[positional[next]].text));
+    addArguments(tokens[positional[next]], 0);
   }
   // `-ArgumentList @(...)` swallows a program written after the array, so none is known.
   if (arrayUsed && target === null) {
     complete = false;
   }
-  return { complete, target, targetIndex, argumentWords };
+  return { complete, computed, target, targetIndex, targetSource, argumentWords, argumentSources };
 }
 
 function splitArgumentWords(text) {
   return text.split(',').map((word) => word.trim()).filter(Boolean);
+}
+
+// A lone `@` is how the lexer shows the opening of `@( ... )`; it is not a computed word.
+function isComputedToken(token) {
+  return token.dynamic === true && token.text !== '@';
+}
+
+// The words of a token from `offset`, split at commas and whitespace like the argument list they form. The
+// computed part of the token stays marked: a word that holds or follows it is computed, and its `prefix` is
+// the literal text before the computed part.
+function wordsOfSource({ token, offset }) {
+  const text = token.text.slice(offset);
+  const computedAt = isComputedToken(token) ? Math.max(token.prefix.length - offset, 0) : -1;
+  const words = [];
+  for (const match of text.matchAll(/[^,\s]+/g)) {
+    const word = { text: match[0], quoted: false };
+    if (computedAt !== -1 && match.index + match[0].length > computedAt) {
+      word.dynamic = true;
+      word.prefix = text.slice(match.index, Math.max(computedAt, match.index)).toLowerCase();
+    }
+    words.push(word);
+  }
+  return words;
 }
 
 // Does any word of tokens[from..to] name a protected program (or a Python launcher that could run Azure CLI)?
@@ -878,8 +1003,18 @@ function evaluateStatement(tokens, depth) {
       if (exeShell !== 'bash' || exes[i] === 'eval') {
         codeShell = exeShell;
       }
-      if ((exes[i] === 'pwsh' || exes[i] === 'powershell') && hasPowerShellEncodedFlag(tokens.slice(i + 1))) {
-        return deny('Blocked PowerShell encoded command flag (-EncodedCommand/-enc/-e/-ec). Encoded scripts are not allowed by this guard (guardrail 9).');
+      if (exes[i] === 'pwsh' || exes[i] === 'powershell') {
+        // Each pwsh owns the words up to the next one, keeping the scan linear.
+        let end = i + 1;
+        while (end < tokens.length && exes[end] !== 'pwsh' && exes[end] !== 'powershell') {
+          end += 1;
+        }
+        if (hasPowerShellEncodedFlag(tokens.slice(i + 1, end))) {
+          return deny(
+            'Blocked PowerShell encoded command flag (-EncodedCommand or any abbreviation: -enc, -e, -ec ...). ' +
+            'Encoded scripts are not allowed by this guard (guardrail 9).',
+          );
+        }
       }
     } else if (interpreter === 'bash' && POSIX_COMMAND_FLAG.test(token.text)) {
       codeShell = 'bash';
@@ -913,7 +1048,22 @@ function evaluateStatement(tokens, depth) {
       continue;
     }
 
-    // Skipped by the scan below only because its whole invocation is analysed here.
+    // Skipped by the scan below only because its whole invocation is analysed here. A program or word
+    // generated at run time is judged from the original tokens, and the scan below still sees the program too.
+    if (call.computed) {
+      const words = call.argumentSources.flatMap(wordsOfSource);
+      const { token, offset } = call.targetSource;
+      const program = { text: token.text.slice(offset), quoted: false };
+      if (isComputedToken(token)) {
+        program.dynamic = true;
+        program.prefix = token.prefix.slice(offset);
+      }
+      const verdict = evaluateStatement([program, ...words], depth + 1);
+      if (verdict.deny) {
+        return deny(`Blocked Start-Process invocation: ${verdict.reason}`);
+      }
+      continue;
+    }
     if (call.targetIndex !== -1) {
       wrappedProgramIndexes.add(call.targetIndex);
     }
@@ -1194,7 +1344,10 @@ function mentionsDestructiveArguments(tokens) {
     (words.includes('resource') && words.includes('delete')) ||
     (words.includes('mode') && words.includes('complete')) ||
     (words.includes('action-on-unmanage') && words.includes('deleteall')) ||
-    (words.includes('encodedcommand') || words.includes('enc'))
+    words.includes('encodedcommand') ||
+    words.includes('enc') ||
+    // `-e` alone is too common as a flag of other programs, so only the longer forms count here.
+    words.some((word) => word.length > 2 && ENCODED_FLAG_SEARCH.test(word))
   );
 }
 
@@ -1385,7 +1538,7 @@ function mentionsDestructiveVerb(command) {
       (/\bazd\b/.test(line) && /\bdown\b/.test(line)) ||
       line.includes('remove-azresourcegroup') ||
       line.includes('remove-azresource') ||
-      (/\b(pwsh|powershell)\b/.test(line) && /-(?:encodedcommand|enc|e|ec)\b/.test(line)),
+      (/\b(pwsh|powershell)\b/.test(line) && ENCODED_FLAG_SEARCH.test(line)),
   );
 }
 

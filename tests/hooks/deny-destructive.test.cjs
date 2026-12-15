@@ -599,6 +599,73 @@ const DENIED = {
     `podman run --rm docker.io/hashicorp/terraform@${DIGEST} apply`,
     `docker run --rm hashicorp/terraform@${DIGEST} -chdir=/work destroy`,
   ],
+  // Round 3 (security finding 1): debug-build Python launchers, bare and path-qualified.
+  'Azure CLI through python -dbg launchers': [
+    'python3-dbg -m azure.cli group delete -n rg --yes',
+    'python3.13-dbg -m azure.cli group delete -n rg --yes',
+    'python-dbg -m azure.cli group delete -n rg',
+    '/usr/bin/python3-dbg -m azure.cli deployment group create --mode Complete --resource-group rg --template-file main.bicep',
+    '/usr/bin/python3.13-dbg -m azure.cli group delete -n rg --yes',
+    'C:\\Python313\\python3.13-dbg.exe -m azure.cli resource delete --ids x',
+    'python3.13-dbg -m $MOD group delete -n rg',
+  ],
+  // Round 3 (lead finding 1): a computed Start-Process argument never lets the program skip the normal scan.
+  'Start-Process with computed arguments is denied as before the Start-Process analysis': [
+    'Start-Process terraform -ArgumentList $(Get-Args)',
+    'Start-Process -FilePath terraform -ArgumentList $(Get-Args)',
+    'Start-Process terraform $(Get-Args)',
+    'Start-Process az -ArgumentList $(Get-Args)',
+    'Start-Process azd -ArgumentList $(Get-Args)',
+    'Start-Process terraform -ArgumentList ${x}',
+    'Start-Process terraform -ArgumentList \'plan\',$(Get-Flag)',
+    'Start-Process terraform -ArgumentList \'plan\',$flag',
+    'Start-Process terraform -ArgumentList @(\'plan\', $flag)',
+    'Start-Process terraform -ArgumentList:$args',
+    'Start-Process terraform -ArgumentList "$verb -auto-approve"',
+    'Start-Process $tf -ArgumentList destroy',
+    'Start-Process az -ArgumentList \'group\',$sub',
+    'Start-Process terraform -ArgumentList \'apply\',$plan',
+  ],
+  // Round 3 (lead finding 3): the newer Terragrunt CLI (run, stack run, --, -destroy, apply without a plan).
+  'Terragrunt run, stack run, and forwarded Terraform arguments': [
+    'terragrunt run --all destroy',
+    'terragrunt run destroy',
+    'terragrunt run -- destroy',
+    'terragrunt stack run destroy',
+    'terragrunt plan -destroy',
+    'terragrunt run-all apply -destroy',
+    'terragrunt apply -auto-approve',
+    'terragrunt apply',
+    'terragrunt run --all apply',
+    'terragrunt destroy-all',
+    'terragrunt run --all --non-interactive destroy',
+    'terragrunt --terragrunt-working-dir infra destroy',
+    'terragrunt --unknown-flag value destroy',
+    'terragrunt --unknown-switch destroy',
+    'terragrunt run --all --parallelism 2 -- destroy',
+    'terragrunt run --all -- plan -destroy',
+    'terragrunt run --all $ACTION',
+    'terragrunt stack run -- apply -auto-approve',
+    'C:\\tools\\terragrunt.exe run --all destroy',
+  ],
+  // Round 3 (lead finding 4): every abbreviation of -EncodedCommand, with - or / (and Unicode dashes).
+  'pwsh -EncodedCommand abbreviations': [
+    'pwsh -en Z2V0LWRhdGU=',
+    'pwsh -enco Z2V0LWRhdGU=',
+    'pwsh -encodedc Z2V0LWRhdGU=',
+    'pwsh -encodedcommand:Z2V0LWRhdGU=',
+    'powershell /enc Z2V0LWRhdGU=',
+    'powershell /e Z2V0LWRhdGU=',
+    'powershell /EncodedCommand Z2V0LWRhdGU=',
+    'pwsh -NoProfile -ExecutionPolicy Bypass -enco Z2V0LWRhdGU=',
+    'pwsh -ex Bypass -en Z2V0LWRhdGU=',
+    'pwsh -Version 7 -ec Z2V0LWRhdGU=',
+    'pwsh -NoLogo -e Z2V0LWRhdGU=',
+    'pwsh \u2013enc Z2V0LWRhdGU=',
+    'Start-Process pwsh -ArgumentList \'-enco\',\'Z2V0LWRhdGU=\'',
+    'pwsh -enco "Z2V0LWRhdGU=" "',
+    'pwsh -File ok.ps1; pwsh -enco Z2V0LWRhdGU=',
+  ],
 };
 
 const ALLOWED = [
@@ -813,6 +880,37 @@ const ALLOWED = [
   'git ls-files | xargs -0 -n 1 grep -l terraform',
   'printf "%s\\n" a b | xargs -n 1 echo',
   'parallel --wd C:\\work echo ::: a b',
+  // Round 3: lookalikes of the new rules that must stay allowed.
+  'python3-config --includes',
+  '/usr/bin/python3.13-config --cflags',
+  'python3.13-dbg -m pip list',
+  'Start-Process terraform -ArgumentList "plan -var x=$X"',
+  'Start-Process az -ArgumentList "group show -n $RG"',
+  'Start-Process terraform -ArgumentList \'plan\',\'-out\',$plan',
+  'Start-Process terraform @(\'plan\')',
+  'Start-Process terraform -ArgumentList plan -WorkingDirectory $dir',
+  'Start-Process notepad $file',
+  'terragrunt plan',
+  'terragrunt run-all plan',
+  'terragrunt run --all -- plan',
+  'terragrunt run -- apply tfplan',
+  'terragrunt run --all plan -out tfplan',
+  'terragrunt stack generate',
+  'terragrunt hcl fmt',
+  'terragrunt init',
+  'terragrunt plan -destroy=false',
+  'terragrunt run --all --terragrunt-working-dir $DIR plan',
+  'pwsh -ExecutionPolicy Bypass -File build.ps1',
+  'pwsh -ex Bypass -File build.ps1',
+  'pwsh -exec Bypass -NoProfile -File build.ps1',
+  'pwsh -File ./scripts/build.ps1 -e prod',
+  'pwsh -File ./scripts/build.ps1 -enc prod',
+  'pwsh -NoProfile -File build.ps1 -e prod',
+  'pwsh build.ps1 -e prod',
+  'pwsh -Command "Get-Date" -e',
+  'pwsh -c Get-Date',
+  'pwsh /usr/local/bin/x.ps1 -e prod',
+  'pwsh -Version',
 ];
 
 for (const [label, commands] of Object.entries(DENIED)) {
@@ -827,6 +925,46 @@ test('allows safe commands and lookalikes', () => {
   for (const command of ALLOWED) {
     const verdict = evaluateCommand(command);
     assert.equal(verdict.deny, false, `expected allow: ${JSON.stringify(command)} (${verdict.reason})`);
+  }
+});
+
+// A deny must come from the intended rule, not from an unrelated broad one.
+test('round 3 denials name the rule that fired', () => {
+  const expectations = [
+    ['python3-dbg -m azure.cli group delete -n rg --yes', /Azure CLI via python3-dbg .*az group delete/],
+    ['/usr/bin/python3.13-dbg -m azure.cli group delete -n rg --yes', /Azure CLI via python3\.13-dbg .*az group delete/],
+    ['Start-Process terraform -ArgumentList $(Get-Args)', /Start-Process invocation.*subcommand is generated at run time/],
+    ['Start-Process terraform -ArgumentList \'plan\',$flag', /Start-Process invocation.*could be -destroy/],
+    ['Start-Process az -ArgumentList ${x}', /Start-Process invocation.*Azure CLI.*generated at run time/],
+    ['terragrunt run --all destroy', /Terragrunt command that runs Terraform.*Terraform\/OpenTofu destroy/],
+    ['terragrunt run -- destroy', /Terragrunt command that runs Terraform.*Terraform\/OpenTofu destroy/],
+    ['terragrunt stack run destroy', /Terragrunt command that runs Terraform.*Terraform\/OpenTofu destroy/],
+    ['terragrunt plan -destroy', /Terragrunt command that runs Terraform.*-destroy flag/],
+    ['terragrunt run-all apply -destroy', /Terragrunt command that runs Terraform.*-destroy flag/],
+    ['terragrunt apply -auto-approve', /Terragrunt command that runs Terraform.*apply without a saved plan/],
+    ['terragrunt destroy-all', /destructive Terragrunt command: destroy/],
+    ['pwsh -en Z2V0LWRhdGU=', /encoded command flag.*any abbreviation/],
+    ['pwsh -enco Z2V0LWRhdGU=', /encoded command flag.*any abbreviation/],
+    ['powershell /e Z2V0LWRhdGU=', /encoded command flag.*any abbreviation/],
+  ];
+  for (const [command, pattern] of expectations) {
+    const verdict = evaluateCommand(command);
+    assert.equal(verdict.deny, true, `expected deny: ${command}`);
+    assert.match(verdict.reason, pattern, `unexpected reason for ${command}`);
+  }
+});
+
+test('round 3: a computed Start-Process argument is denied exactly where the plain command is denied', () => {
+  const pairs = [
+    ['Start-Process terraform -ArgumentList $(Get-Args)', 'terraform $(Get-Args)'],
+    ['Start-Process az -ArgumentList $(Get-Args)', 'az $(Get-Args)'],
+    ['Start-Process azd -ArgumentList $(Get-Args)', 'azd $(Get-Args)'],
+    ['Start-Process terraform -ArgumentList \'plan\',$flag', 'terraform plan $flag'],
+    ['Start-Process terraform -ArgumentList ${x}', 'terraform ${x}'],
+  ];
+  for (const [wrapped, plain] of pairs) {
+    assert.equal(evaluateCommand(plain).deny, true, `expected deny: ${plain}`);
+    assert.equal(evaluateCommand(wrapped).deny, true, `expected deny: ${wrapped}`);
   }
 });
 
@@ -941,6 +1079,14 @@ test('oversized commands are denied and hostile input stays fast', () => {
     'python -m $a '.repeat(10000),
     `python -m $a ${'rest -m delete -u /subscriptions/x '.repeat(3000)}`,
     'az rest --method delete --url x '.repeat(5000),
+    'pwsh -x a '.repeat(10000),
+    'pwsh /x a '.repeat(10000),
+    'pwsh -e '.repeat(12000),
+    'terragrunt run --all --unknown x '.repeat(3000),
+    `terragrunt run ${'$a '.repeat(25000)}`,
+    `Start-Process terraform -ArgumentList ${'$a,'.repeat(30000)}`,
+    `Start-Process terraform ${'$a '.repeat(30000)}`,
+    'python3-dbg -m $a '.repeat(6000),
   ];
   const timings = [];
   for (const command of hostile) {

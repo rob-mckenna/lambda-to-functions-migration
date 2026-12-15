@@ -58,15 +58,28 @@ human gate and least-privilege RBAC for participants remain the real controls.
 - `az rest --method delete` (also `-m`, any case, or an abbreviation such as `--meth`) against any Azure Resource
   Manager path: `management.*` hosts (public and sovereign clouds) and relative `/subscriptions/...`,
   `/providers/...`, `/tenants/...` and management-group paths. Other hosts are not affected.
-- `terragrunt destroy` and `terragrunt run-all destroy`.
-- PowerShell encoded command flags (`-EncodedCommand`, `-enc`, `-e`, `-ec`).
+- `terragrunt destroy`, `destroy-all` and `run-all destroy`, and every Terragrunt command that forwards
+  to Terraform in the newer CLI (`run --all destroy`, `run destroy`, `run -- destroy`, `stack run destroy`,
+  `plan -destroy`, `run-all apply -destroy`). Terragrunt's own flags and runner words (`run`, `run-all`,
+  `stack`, `--`) are stripped and the rest goes through the Terraform rules, so `apply` without a saved plan
+  is denied too (`terragrunt run --all -- plan` and `terragrunt run -- apply tfplan` are allowed). An unknown
+  `--flag` is read both as a switch and as taking a value, and the stricter reading wins.
+- PowerShell encoded command flags: `-EncodedCommand` and every unambiguous abbreviation (`-en`, `-enco`,
+  `-encodedc`, ...) plus the `-e` and `-ec` aliases, with `-`, `/` or a Unicode dash as the prefix. The
+  `-ExecutionPolicy` prefixes (`-ex`, `-ep`) are not matched. Option parsing stops at `-File` and `-Command`
+  (and `-CommandWithArgs`), because the words after them belong to the script, so
+  `pwsh -File build.ps1 -e prod` is allowed.
 - `Start-Process` with a destructive command, whether the program and arguments are given positionally, by
   parameter name or abbreviation (`-File`, `-Arg`), as `-Name:value`, or as `-ArgumentList @(...)`. If the
   parameters cannot be bound with certainty (unknown, ambiguous or computed names) and a protected program or
-  Python launcher is named, it is denied instead of skipped.
-- Destructive Azure CLI run as a Python module: `python`, `python3`, `python3.x`, `pythonw`, `py` (with or
-  without a path or `.exe`), `-m azure.cli`, `-mazure.cli`, `-Im azure.cli`. A computed module
+  Python launcher is named, it is denied instead of skipped. If any argument is computed (`$(...)`, `${x}`,
+  `'plan',$flag`), the call is evaluated like the same command typed directly, so it is denied exactly where
+  `terraform plan $flag` is denied; `-ArgumentList "plan -var x=$X"` stays allowed.
+- Destructive Azure CLI run as a Python module: `python`, `python3`, `python3.x`, `pythonw`, `py` and the
+  debug-build launchers (`python3-dbg`, `python3.x-dbg`), with or without a path or `.exe`, `-m azure.cli`,
+  `-mazure.cli`, `-Im azure.cli`. A computed module
   (`python -m $MOD group delete`) is denied when the arguments are destructive Azure CLI arguments.
+  `python3-config` is not a launcher.
 - Terraform run in a container, including images pinned by digest (`hashicorp/terraform@sha256:...`) and
   registry host/port references.
 
@@ -234,17 +247,31 @@ Computed values used as data stay allowed: `echo "$a $b"`, `git commit -m "$x $y
   typed across two `write_bash`/`write_powershell` calls (`terraform` then `destroy`), commands an
   opaque script or program reads from stdin or a file (`./runner.sh < cmds.txt`, `bash < cmds.txt`,
   `python runner.py`), strings run by programs that start a shell themselves without a `-c`-style
-  option (`watch "$CMD"`, `ssh host "$CMD"`; these are only checked as literal text), encoded commands,
-  or a protected executable spelled through escapes the hook does not decode (`$'\x74erraform' destroy`).
+  option (`watch "$CMD"`, `ssh host "$CMD"`; these are only checked as literal text), the contents of
+  encoded commands (the `-EncodedCommand` flag itself and its abbreviations are refused, so the payload is never
+  run), or a protected executable spelled through escapes the hook does not decode (`$'\x74erraform' destroy`).
   A computed executable with only **literal** arguments (`$tf version`, `& $tool list`) is allowed
   unless an argument is a destructive word.
+- **Other cloud APIs:** `az rest --method delete` is only blocked for Azure Resource Manager paths. A DELETE
+  against another host (for example Microsoft Graph) is allowed, as are Az PowerShell equivalents
+  (`New-AzResourceGroupDeployment -Mode Complete`, `Invoke-AzRestMethod -Method DELETE`) and role-assignment
+  or Entra deletes. Legacy `az group deployment create --mode Complete` is not matched either.
+- **`Start-Process -ArgumentList (expr)`:** parenthesised expressions are denied when the program is a
+  protected CLI (the parameters cannot be fully analysed), but an arbitrary expression is not evaluated: a
+  destructive word built by string concatenation is a limit shared with the deferred obfuscation items below.
+- **OpenTofu images:** the `opentofu/opentofu` and `ghcr.io/opentofu/opentofu` image names are not
+  recognised (the `tofu` executable is).
+- **Python launchers:** only the launcher names above are recognised; a renamed or wrapper script around
+  Python is a hidden command.
 - **Other tools:** it does not inspect MCP tool calls or file edit tools.
 - **Trust and switches:** repository hooks run only in a trusted folder; `disableAllHooks`
   turns them off; policy-level hooks are the way to make this non-optional.
 - The CLI itself cannot be driven from the unit tests, so live behaviour is only confirmed by the
   M0-02 check below.
 
-Still deferred: string-concatenation obfuscation beyond the forms listed under "What it blocks".
+Still deferred (issue #20): string-concatenation obfuscation beyond the forms listed under "What it blocks",
+scripts and aliases that wrap a protected command, Unicode look-alike characters in command names, and the
+Az PowerShell equivalents named above.
 
 ## Logging mode (opt-in)
 
