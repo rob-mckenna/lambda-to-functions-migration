@@ -1,0 +1,549 @@
+name: CI
+
+# Repository checks for pull requests and main. Build-time tooling only: nothing here signs in to Azure, uses OIDC or
+# deploys. Required checks: the `CI result` job (it needs every blocking job below).
+#
+# Triggers
+#   pull_request / push to main   every job; the dev-container job only when `.devcontainer/**` changed
+#   schedule (weekly) / dispatch  every job, plus the external link check; the dev-container job always runs
+#   release (published)           every job; the dev-container job always runs
+# `pull_request_target` is deliberately not used: pull-request code never runs with write access or a fork's secrets.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '23 5 * * 1'
+  release:
+    types: [published]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  # Toolchain pins from docs/versions.md (Node 24.x, JDK 21, Terraform 1.17.3) and .devcontainer/toolchain.env.
+  NODE_VERSION: '24.24.0'
+  JAVA_VERSION: '21'
+  TERRAFORM_VERSION: '1.17.3'
+  # Repository that holds the LAB_DENYLIST secret. Forks and the participant edition do not.
+  CANONICAL_REPOSITORY: rob-mckenna/lambda-to-functions-migration
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  node-tests:
+    name: Node tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Repository script tests (check-agnostic, docs-check)
+        run: node --test "tests/scripts/*.test.*"
+
+      - name: Function tests (every tracked package.json under aws/functions that defines a test script)
+        run: |
+          found=0
+          while IFS= read -r manifest; do
+            dir="$(dirname "$manifest")"
+            if node -e 'process.exit(require("./" + process.argv[1]).scripts?.test ? 0 : 1)' "$manifest"; then
+              found=1
+              echo "::group::npm test in $dir"
+              (cd "$dir" && npm ci --ignore-scripts && npm test)
+              echo "::endgroup::"
+            fi
+          done < <(git ls-files 'aws/functions/*package.json')
+          if [ "$found" = 0 ]; then
+            echo "::notice title=Node function tests::No function with a test script under aws/functions yet."
+          fi
+
+  hook-tests:
+    name: Hook tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Destructive-command guard tests (.github/hooks)
+        run: node --test "tests/hooks/*.test.cjs"
+
+  java-tests:
+    name: Java tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Find Maven projects
+        id: detect
+        run: |
+          mapfile -t poms < <(git ls-files -- 'pom.xml' '*/pom.xml')
+          if [ "${#poms[@]}" -eq 0 ]; then
+            echo "found=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=Java tests::No pom.xml in the repository yet; nothing to test."
+          else
+            echo "found=true" >> "$GITHUB_OUTPUT"
+            printf 'Maven projects:\n'; printf '  %s\n' "${poms[@]}"
+          fi
+
+      - name: Set up JDK
+        if: steps.detect.outputs.found == 'true'
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: microsoft
+          java-version: ${{ env.JAVA_VERSION }}
+          cache: maven
+
+      - name: mvn verify for every project
+        if: steps.detect.outputs.found == 'true'
+        run: |
+          java -version
+          mvn --version
+          while IFS= read -r pom; do
+            echo "::group::mvn verify $pom"
+            mvn -B -ntp -f "$pom" verify
+            echo "::endgroup::"
+          done < <(git ls-files -- 'pom.xml' '*/pom.xml')
+
+  generator-determinism:
+    name: Generator determinism
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Generator tests (includes the committed golden SHA-256)
+        run: node --test "data/*.test.mjs"
+
+      - name: Same seed and size give identical bytes across separate processes
+        run: |
+          for seed in 1 42 4294967295; do
+            for records in 1 100 5000; do
+              first="$(node data/generate.mjs --seed "$seed" --records "$records" | sha256sum)"
+              second="$(node data/generate.mjs --seed "$seed" --records "$records" | sha256sum)"
+              if [ "$first" != "$second" ]; then
+                echo "::error title=Generator is not deterministic::seed=$seed records=$records gave different bytes"
+                exit 1
+              fi
+            done
+          done
+          node data/generate.mjs --seed 42 --records 100 --out data/out/determinism-check.dat
+          node data/generate.mjs --seed 42 --records 100 | cmp - data/out/determinism-check.dat
+          if grep -q $'\r' data/out/determinism-check.dat; then
+            echo "::error title=Generator output has CR characters::The format is LF only."
+            exit 1
+          fi
+          echo "Deterministic across processes; --out matches stdout; LF only."
+
+      - name: Generated output stays untracked
+        run: |
+          if [ -n "$(git status --porcelain)" ]; then
+            git status --short
+            echo "::error title=Generator left tracked or untracked changes::Generated files must go under the ignored data/out/."
+            exit 1
+          fi
+
+  markdown-lint:
+    name: Markdown lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: scripts/docs-tools/package-lock.json
+
+      - name: Install pinned lint tool
+        run: npm ci --prefix scripts/docs-tools
+
+      - name: markdownlint over tracked Markdown
+        run: node scripts/docs-check.mjs markdown
+
+  link-check:
+    name: Link check (relative)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Relative links and fragments resolve
+        run: node scripts/docs-check.mjs links:relative
+
+  check-agnostic:
+    name: check-agnostic
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out (full history for the commit-message scan)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      # No secret in this step. Event data reaches the script through env, never through ${{ }} inside run.
+      - name: Choose the commit range and whether the denylist is mandatory
+        id: scan
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          ACTOR: ${{ github.actor }}
+          REPOSITORY: ${{ github.repository }}
+          BASE_REF: ${{ github.base_ref }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_SHA: ${{ github.sha }}
+        run: |
+          range=""
+          case "$EVENT_NAME" in
+            pull_request)
+              range="origin/${BASE_REF}..${PR_HEAD_SHA}"
+              ;;
+            push)
+              if [[ "$PUSH_BEFORE" =~ ^0+$ ]] || ! git cat-file -e "${PUSH_BEFORE}^{commit}" 2>/dev/null; then
+                echo "::notice title=check-agnostic::The previous commit of this push is unknown (new branch or force push); commit messages are not scanned, files are."
+              else
+                range="${PUSH_BEFORE}..${PUSH_SHA}"
+              fi
+              ;;
+          esac
+
+          # The denylist is mandatory only where the secret exists: this repository's own pushes, schedule, release
+          # and same-repository pull requests. Forks, Dependabot and the participant edition skip that one rule with a
+          # warning and still run every generic rule.
+          require=false
+          if [ "$REPOSITORY" = "$CANONICAL_REPOSITORY" ] && [ "$ACTOR" != "dependabot[bot]" ]; then
+            if [ "$EVENT_NAME" != "pull_request" ] || [ "$PR_HEAD_REPOSITORY" = "$REPOSITORY" ]; then
+              require=true
+            fi
+          fi
+
+          echo "range=$range" >> "$GITHUB_OUTPUT"
+          echo "require=$require" >> "$GITHUB_OUTPUT"
+          echo "commit range: ${range:-none}; denylist required: $require"
+
+      # The only step that sees LAB_DENYLIST. The script never prints a term or matched text, and nothing here echoes
+      # the variable or enables shell tracing.
+      - name: Scan tracked files and commit messages
+        env:
+          LAB_DENYLIST: ${{ secrets.LAB_DENYLIST }}
+          RANGE: ${{ steps.scan.outputs.range }}
+          REQUIRE_DENYLIST: ${{ steps.scan.outputs.require }}
+        run: |
+          args=()
+          if [ -n "$RANGE" ]; then args+=(--commit-range "$RANGE"); fi
+          if [ "$REQUIRE_DENYLIST" = "true" ]; then args+=(--require-denylist); fi
+          node scripts/check-agnostic "${args[@]}"
+
+  terraform:
+    name: Terraform fmt and validate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # A root module is a tracked folder under infra/ that holds .tf files and is not inside a `modules` folder.
+      - name: Find Terraform root modules
+        id: detect
+        run: |
+          mapfile -t roots < <(git ls-files -- 'infra/*.tf' | xargs -r -n1 dirname | grep -Ev '(^|/)modules(/|$)' | sort -u)
+          if [ "${#roots[@]}" -eq 0 ]; then
+            echo "found=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=Terraform::No .tf files under infra/ yet; nothing to check."
+          else
+            echo "found=true" >> "$GITHUB_OUTPUT"
+            printf 'Root modules:\n'; printf '  %s\n' "${roots[@]}"
+          fi
+
+      - name: Set up Terraform
+        if: steps.detect.outputs.found == 'true'
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+
+      - name: terraform fmt -check
+        if: steps.detect.outputs.found == 'true'
+        run: terraform fmt -check -recursive -diff infra
+
+      - name: terraform init -backend=false and validate, per root module
+        if: steps.detect.outputs.found == 'true'
+        run: |
+          terraform version
+          mapfile -t roots < <(git ls-files -- 'infra/*.tf' | xargs -r -n1 dirname | grep -Ev '(^|/)modules(/|$)' | sort -u)
+          for root in "${roots[@]}"; do
+            echo "::group::$root"
+            terraform -chdir="$root" init -backend=false -input=false -lockfile=readonly
+            terraform -chdir="$root" validate
+            echo "::endgroup::"
+          done
+
+  # Dev container (Q23): Core Tools come from the pinned zip inside the Dockerfile, the image layers are cached in the
+  # GitHub Actions cache, and the job runs only when `.devcontainer/**` changed, weekly and at release. While
+  # `.devcontainer/` is absent from the branch, the job is skipped with a notice.
+  devcontainer-changes:
+    name: Dev container changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.filter.outputs.run }}
+    steps:
+      - name: Check out (full history to diff against the base)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Decide whether the dev-container job runs
+        id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_SHA: ${{ github.sha }}
+        run: |
+          run=false
+          if [ ! -f .devcontainer/Dockerfile ]; then
+            echo "::notice title=Dev container::.devcontainer/ has no Dockerfile on this ref yet; the dev-container job is skipped."
+          else
+            case "$EVENT_NAME" in
+              schedule|release|workflow_dispatch)
+                run=true
+                ;;
+              pull_request)
+                if git diff --name-only "${PR_BASE_SHA}...${PR_HEAD_SHA}" | grep -q '^\.devcontainer/'; then run=true; fi
+                ;;
+              push)
+                if [[ "$PUSH_BEFORE" =~ ^0+$ ]] || ! git cat-file -e "${PUSH_BEFORE}^{commit}" 2>/dev/null; then
+                  run=true
+                elif git diff --name-only "${PUSH_BEFORE}" "${PUSH_SHA}" | grep -q '^\.devcontainer/'; then
+                  run=true
+                fi
+                ;;
+            esac
+            if [ "$run" = false ]; then
+              echo "::notice title=Dev container::No change under .devcontainer/; the dev-container job is skipped."
+            fi
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
+  devcontainer:
+    name: Dev container
+    needs: devcontainer-changes
+    if: needs.devcontainer-changes.outputs.run == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Supply-chain guards (feeds, base image digest, extra CA rules)
+        run: bash .devcontainer/test-guards.sh
+
+      - name: No tracked certificate under .devcontainer/extra-ca
+        run: bash .devcontainer/check-extra-ca-untracked.sh
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      # No build arguments and no secret: the public feeds and no corporate CA bundle, as in a default build.
+      - name: Build the image (layer cache in the GitHub Actions cache)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .devcontainer
+          file: .devcontainer/Dockerfile
+          push: false
+          load: true
+          provenance: false
+          tags: lab-devcontainer:ci
+          cache-from: type=gha,scope=devcontainer
+          cache-to: type=gha,scope=devcontainer,mode=max
+
+      - name: Verify every tool equals its pin
+        run: |
+          docker run --rm \
+            --volume "$GITHUB_WORKSPACE:/workspace:ro" \
+            --workdir /workspace \
+            lab-devcontainer:ci \
+            bash .devcontainer/verify-toolchain.sh
+
+  # Weekly and on demand only; never blocks a pull request. A broken link opens or updates one tracking issue and
+  # closes it again when the links pass; a run that could not check anything (network down) fails.
+  links-external:
+    name: Link check (external)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Check external links
+        id: check
+        run: |
+          log="$RUNNER_TEMP/links-external.log"
+          set +e
+          node scripts/docs-check.mjs links:external 2>&1 | tee "$log"
+          code="${PIPESTATUS[0]}"
+          set -e
+          # The script exits 0 with a warning when the control host does not resolve (network down). Nothing was
+          # verified then, so the run must not count as a pass.
+          if [ "$code" = 0 ] && grep -q 'the network appears to be down' "$log"; then
+            echo "::error title=External link check::The network appears to be down; no link was verified."
+            code=2
+          fi
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "log=$log" >> "$GITHUB_OUTPUT"
+
+      - name: Open, update or close the tracking issue
+        if: steps.check.outputs.code == '0' || steps.check.outputs.code == '1'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          CHECK_CODE: ${{ steps.check.outputs.code }}
+          CHECK_LOG: ${{ steps.check.outputs.log }}
+        with:
+          script: |
+            const fs = require('fs');
+            const title = 'Broken external links (scheduled link check)';
+            const failed = process.env.CHECK_CODE === '1';
+            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            const { data: open } = await github.rest.issues.listForRepo({
+              owner: context.repo.owner, repo: context.repo.repo, state: 'open', per_page: 100,
+            });
+            const existing = open.find((issue) => issue.title === title && issue.user.type === 'Bot' && !issue.pull_request);
+
+            if (!failed) {
+              if (existing) {
+                await github.rest.issues.createComment({
+                  owner: context.repo.owner, repo: context.repo.repo, issue_number: existing.number,
+                  body: `All external links passed in ${runUrl}. Closing.`,
+                });
+                await github.rest.issues.update({
+                  owner: context.repo.owner, repo: context.repo.repo, issue_number: existing.number, state: 'closed',
+                });
+              }
+              return;
+            }
+
+            const log = fs.readFileSync(process.env.CHECK_LOG, 'utf8');
+            const start = log.indexOf('External link check FAILED');
+            const details = (start >= 0 ? log.slice(start) : log).slice(0, 50000);
+            const body = `The scheduled external link check found broken links in ${runUrl}.\n\n` +
+              'A host that times out is skipped, not failed. Fix the link, or add a reasoned entry to ' +
+              '`externalSkips` in `scripts/link-check.config.json`.\n\n```text\n' + details + '\n```\n';
+            if (existing) {
+              await github.rest.issues.update({
+                owner: context.repo.owner, repo: context.repo.repo, issue_number: existing.number, body,
+              });
+            } else {
+              await github.rest.issues.create({
+                owner: context.repo.owner, repo: context.repo.repo, title, body,
+              });
+            }
+
+      - name: Fail the run unless every link passed
+        if: steps.check.outputs.code != '0'
+        env:
+          CHECK_CODE: ${{ steps.check.outputs.code }}
+        run: |
+          echo "::error title=External link check::Exit code $CHECK_CODE (1 = broken links, 2 = could not run or verify)."
+          exit 1
+
+  # One required check for branch protection. A skipped job (dev container, external links) counts as a pass.
+  ci-result:
+    name: CI result
+    if: always()
+    needs:
+      - node-tests
+      - hook-tests
+      - java-tests
+      - generator-determinism
+      - markdown-lint
+      - link-check
+      - check-agnostic
+      - terraform
+      - devcontainer-changes
+      - devcontainer
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Fail if any required job failed or was cancelled
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          if echo "$NEEDS" | jq -e 'any(.[]; .result == "failure" or .result == "cancelled")' > /dev/null; then
+            echo "::error title=CI::At least one job failed or was cancelled."
+            exit 1
+          fi
