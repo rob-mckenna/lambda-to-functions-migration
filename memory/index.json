@@ -278,5 +278,15 @@
     "status": "active",
     "createdAt": "2026-12-15T06:18:07.087Z",
     "updatedAt": "2026-12-15T06:18:07.087Z"
+  },
+  {
+    "id": "0ddf5558-6862-4976-be1b-e90753ac06e5",
+    "class": "DECISION",
+    "loadGuidance": "ALWAYS",
+    "title": "Q30–Q32: ADR #66 state names, storage reserved-word check, reviser",
+    "path": ".squad\\decisions\\inbox\\rob-mckenna-via-copilot-q30-q32-adr-66-state-names-storage-reserved-word-check-reviser-0ddf5558.md",
+    "status": "active",
+    "createdAt": "2026-12-15T06:33:04.037Z",
+    "updatedAt": "2026-12-15T06:33:04.037Z"
   }
 ]
