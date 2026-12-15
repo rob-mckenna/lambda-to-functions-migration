@@ -308,5 +308,15 @@
     "status": "active",
     "createdAt": "2026-12-15T11:35:44.702Z",
     "updatedAt": "2026-12-15T11:35:44.702Z"
+  },
+  {
+    "id": "0216b3f0-6372-4658-ac43-ce84eaa37905",
+    "class": "DECISION",
+    "loadGuidance": "ALWAYS",
+    "title": "Q35 #68 reviser; #67 merged with approved formatting-only bootstrap/runbook edits",
+    "path": ".squad\\decisions\\inbox\\rob-mckenna-via-copilot-q35-68-reviser-67-merged-with-approved-formatting-only-bootstrap-0216b3f0.md",
+    "status": "active",
+    "createdAt": "2026-12-15T16:41:55.407Z",
+    "updatedAt": "2026-12-15T16:41:55.407Z"
   }
 ]
