@@ -456,7 +456,8 @@ test('Unicode email domains and bare two-label internal hosts are flagged; code-
     'hosts.md': [...hostSuffixes.map((suffix) => `connect to ${dotted('db01', suffix)} now`), `(${dotted('db01', 'corp')})`, dotted('files', 'lan'), ''].join('\n'),
     'near-misses.md': [
       `${dotted('this', 'corp')}.name = 1;`,
-      `x = ${dotted('config', 'lan')};`,
+      `${dotted('this', 'lan')} = 1;`,
+      `${dotted('config', 'lan')}[0] = ${dotted('data', 'corp')}(1);`,
       `${dotted('settings', 'corp', 'name')} = 2;`,
       `${dotted('db01', 'corp')}x and ${dotted('db01', 'corporate')}`,
       `${dotted('acme', 'corporation')} ${dotted('db01', 'landing')}`,
@@ -477,6 +478,73 @@ test('Unicode email domains and bare two-label internal hosts are flagged; code-
     'unicode.md:1 [email-address]',
     'unicode.md:2 [email-address]',
     'unicode.md:3 [email-address]',
+  ]);
+});
+
+test('IDN email domains that need combining marks are flagged after IDNA validation; invalid domains are not', (t) => {
+  // Devanagari, Thai, Tamil and Bengali labels all contain combining vowel signs or viramas.
+  const domains = [
+    dotted('\u0909\u0926\u093e\u0939\u0930\u0923', '\u092d\u093e\u0930\u0924'),
+    dotted('\u0e15\u0e31\u0e27\u0e2d\u0e22\u0e48\u0e32\u0e07', '\u0e44\u0e17\u0e22'),
+    dotted('\u0b89\u0ba4\u0bbe\u0bb0\u0ba3\u0bae\u0bcd', '\u0b87\u0ba8\u0bcd\u0ba4\u0bbf\u0baf\u0bbe'),
+    dotted('\u09ac\u09cd\u09af\u0995\u09cd\u09a4\u09bf', '\u09ac\u09be\u0982\u09b2\u09be'),
+  ];
+  const marked = domains[0];
+  const dir = makeRepo(t, {
+    'idn.md': [
+      ...domains.map((domain) => `contact ${at('person', domain)} today`),
+      at('\u0935\u094d\u092f\u0915\u094d\u0924\u093f', marked),
+      at('person', dotted('mail', marked)),
+      '',
+    ].join('\n'),
+    'invalid.md': [
+      at('person', `\u0301${dotted('example', 'dev')}`),
+      at('person', dotted('example', '\u0301\u0301')),
+      at('person', '\u0915'.repeat(62) + '.dev'),
+      at('person', marked.split('.')[0]),
+      `${marked} without an at sign`,
+      '',
+    ].join('\n'),
+  });
+  const result = runCheck(dir);
+  assert.equal(result.status, 1, output(result));
+  assert.deepEqual(hits(result), [
+    'idn.md:1 [email-address]',
+    'idn.md:2 [email-address]',
+    'idn.md:3 [email-address]',
+    'idn.md:4 [email-address]',
+    'idn.md:5 [email-address]',
+    'idn.md:6 [email-address]',
+  ]);
+  assert.ok(!output(result).includes(marked));
+});
+
+test('internal-host: package/import exemptions cover only the Java qualified name; URLs and bare hosts are still scanned', (t) => {
+  const dir = makeRepo(t, {
+    'bare.md': [`x = ${dotted('config', 'corp')};`, `${dotted('data', 'lan')} is down`, `ping ${dotted('svc', 'intra')}`, ''].join('\n'),
+    'imports.js': [`import x from '${'https://'}${dotted('db02', 'corp')}/api';`, `import y from '${dotted('db05', 'corp')}';`, ''].join('\n'),
+    'package.md': `package docs ${'https://'}${dotted('db03', 'lan')}/x\n`,
+    'Mixed.java': [`import ${dotted('com', 'acme', 'corp')}; // see ${'https://'}${dotted('db04', 'corp')}/x`, `package ${dotted('com', 'acme', 'lan')}; ${dotted('db06', 'intra')}`, ''].join('\n'),
+    'Clean.java': [
+      `package ${dotted('com', 'example', 'corp')};`,
+      `import ${dotted('com', 'acme', 'lan', '*')};`,
+      `import static ${dotted('org', 'acme', 'intra', 'Util', 'helper')};`,
+      `  import ${dotted('org', 'acme', 'corp')} ;`,
+      '',
+    ].join('\n'),
+    'props.js': [`${dotted('obj', 'lan')}.x = 1;`, `${dotted('obj', 'corp')}(2);`, `${dotted('list', 'intra')}[0] = 3;`, `${dotted('this', 'lan')} = 4;`, ''].join('\n'),
+  });
+  const result = runCheck(dir);
+  assert.equal(result.status, 1, output(result));
+  assert.deepEqual(hits(result), [
+    'bare.md:1 [internal-host]',
+    'bare.md:2 [internal-host]',
+    'bare.md:3 [internal-host]',
+    'imports.js:1 [internal-host]',
+    'imports.js:2 [internal-host]',
+    'Mixed.java:1 [internal-host]',
+    'Mixed.java:2 [internal-host]',
+    'package.md:1 [internal-host]',
   ]);
 });
 

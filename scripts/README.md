@@ -100,8 +100,14 @@ regression for every rule.
   detected in the denylist. This is an accepted residual risk. Unicode letters in email domains are matched.
 - A term split across lines is matched only when it starts and ends on word boundaries, so a term glued to other
   letters across a line break is not found. Terms on one line are still matched as substrings.
-- A bare two-label host (a name followed by `corp`, `lan` or `intra`) is flagged. Names that start with
-  a common code object (`this`, `config`, `options` and similar), property chains and `package` or `import` lines are
+- A bare two-label host (a name followed by `corp`, `lan` or `intra`) is flagged, even when the first label looks like a
+  code object. Only syntax-aware JS property forms are not flagged: the token starts with `this.`, or is followed by
+  `(`, `[` or `.name`. A plain property assignment on another object is flagged; use a reviewed allowlist entry for
+  a genuine false positive.
+- `package` and `import` lines are exempt only for the exact Java qualified name ending in `;`. Hosts in URLs, string
+  literals or comments on the same line are still scanned.
+- Email domains are matched as Unicode letters, digits and combining marks, then validated and normalised with
+  `url.domainToASCII()` (IDNA/punycode). A candidate whose domain does not convert to a plausible ASCII domain is
   not flagged.
 - Distinctive denylist terms work best: very short terms are matched as plain substrings within a line.
 

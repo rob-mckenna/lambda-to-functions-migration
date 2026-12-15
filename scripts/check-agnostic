@@ -9,6 +9,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { domainToASCII } = require('node:url');
 
 const DEFAULT_ALLOWLIST_PATH = path.join(__dirname, 'check-agnostic.allowlist.json');
 const DEFAULT_DENYLIST_ENV = 'LAB_DENYLIST';
@@ -59,22 +60,44 @@ const APPROVED_BUILT_INS = [
 // so scanning one line is linear in its length even for a hostile single-line file.
 const INTERNAL_SUFFIXES = 'internal|corp|local|lan|home|intra|private';
 const HOST_LABELS = '(?:[a-z0-9-]{1,63}\\.){1,16}';
-// First labels that are far more likely to be a JS/TS object than a host (`this.corp`, `config.lan`).
-const CODE_OBJECT_NAMES = 'this|self|window|document|process|module|exports|config|options|settings|props|state|env|obj|item|data|args|ctx|req|res|context|event|params|opts|conf|global';
 // Host-like context is required (URL, user@host, host:port, host/path), or a bare name (two or more
-// labels) with an unambiguous suffix, so Java packages and JS property chains are not flagged.
+// labels) with an unambiguous suffix. Syntax-aware exclusions for the bare form: a JS property access
+// (the token is followed by `(`, `[` or `.name`, or starts with `this.`). A Java qualified name in a
+// `package`/`import` statement is exempted separately (see isJavaQualifiedName).
 const INTERNAL_HOST_REGEX = new RegExp(
   `(?:\\/\\/|@)${HOST_LABELS}(?:${INTERNAL_SUFFIXES})(?![\\w-])` +
     `|(?<![\\w.@-])${HOST_LABELS}(?:${INTERNAL_SUFFIXES})(?=:\\d{1,5}(?!\\d)|\\/)` +
-    `|(?<![\\w.@/$-])(?!(?:${CODE_OBJECT_NAMES})\\.)${HOST_LABELS}(?:corp|lan|intra)(?![\\w$-]|\\.[\\w$]|\\()`,
+    `|(?<![\\w.@/$-])(?!this\\.)${HOST_LABELS}(?:corp|lan|intra)(?![\\w$-]|\\.[\\w$]|[(\\[])`,
   'gi',
 );
 
+// Exact qualified-name token of a Java `package` / `import` statement: dotted identifier(s) ending in `;`.
+// Anything else on the line (URLs, string literals, trailing comments) is still scanned.
+const JAVA_QUALIFIED_NAME_REGEX = /^[ \t]{0,64}(?:package|import)[ \t]{1,16}(?:static[ \t]{1,16})?([\w$]{1,128}(?:\.[\w$]{1,128}){0,32}(?:\.\*)?)[ \t]{0,16};/di;
+
+function isJavaQualifiedName(line, start, end) {
+  const statement = JAVA_QUALIFIED_NAME_REGEX.exec(line);
+  if (!statement) return false;
+  const [nameStart, nameEnd] = statement.indices[1];
+  return start >= nameStart && end <= nameEnd;
+}
+
+// An email candidate is flagged only when its domain converts through IDNA/punycode to a plausible
+// ASCII domain (labels 1-63, total at most 253, at least two labels, alphabetic non-numeric TLD).
+function isPlausibleEmailDomain(candidate) {
+  const ascii = domainToASCII(candidate.slice(candidate.indexOf('@') + 1));
+  if (ascii.length === 0 || ascii.length > 253) return false;
+  const labels = ascii.split('.');
+  const tld = labels[labels.length - 1];
+  return labels.length >= 2 && tld.length >= 2 && !/^\d+$/.test(tld) && labels.every((label) => label.length >= 1 && label.length <= 63);
+}
+
+// `accept(match, line)` runs after the regex matches; returning false drops the candidate.
 const GENERIC_RULES = [
-  { id: 'email-address', regex: /[\p{L}\p{N}._%+-]{1,64}@(?:[\p{L}\p{N}-]{1,63}\.){1,126}(?:xn--[a-z0-9-]{1,59}|\p{L}{2,63})(?![\p{L}\p{N}_])/giu },
+  { id: 'email-address', regex: /[\p{L}\p{M}\p{N}._%+-]{1,64}@(?:[\p{L}\p{M}\p{N}-]{1,63}\.){1,126}(?:xn--[a-z0-9-]{1,59}|[\p{L}\p{M}]{2,63})(?![\p{L}\p{M}\p{N}_])/giu, accept: (match) => isPlausibleEmailDomain(match[0]) },
   { id: 'guid', regex: /(?<![0-9a-f])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![0-9a-f])/gi },
   { id: 'sharepoint-host', regex: /(?:https?:\/\/)?[A-Z0-9-]{1,63}\.sharepoint\.com\b/gi },
-  { id: 'internal-host', regex: INTERNAL_HOST_REGEX, skipLine: /^\s*(?:package|import)\b/i },
+  { id: 'internal-host', regex: INTERNAL_HOST_REGEX, accept: (match, line) => !isJavaQualifiedName(line, match.index, match.index + match[0].length) },
   { id: 'aws-account-id', regex: /(?<![\w.])(?<![0-9a-f]{4}-)\d{12}(?!\w|\.\d)/gi },
   { id: 'aws-arn', regex: /(?<!\w)arn:aws[a-z-]{0,20}:[a-z0-9-]{1,63}:[a-z0-9-]{0,63}:\d{12}:/gi },
   { id: 'aws-access-key-id', regex: /(?<![A-Z0-9])(?:AKIA|ASIA|AGPA|AIDA|AROA|ANPA|ANVA|AIPA)[A-Z0-9]{16}(?![A-Z0-9])/g },
@@ -399,14 +422,14 @@ function scanText(source, ctx) {
     const normalized = normalizeText(line);
 
     for (const rule of GENERIC_RULES) {
-      if (rule.skipLine && rule.skipLine.test(normalized)) continue;
       rule.regex.lastIndex = 0;
       let match = rule.regex.exec(normalized);
       while (match) {
         const matchText = match[0];
         const builtIn = rule.id === 'guid' && ctx.allowlist.builtInIds.has(matchText.toLowerCase());
         const finding = newFinding(source, rule.id, locator, { lineText: normalized, matchText });
-        if (!builtIn && !isAllowed(finding, ctx.allowlist.entries)) findings.push(finding);
+        const accepted = !rule.accept || rule.accept(match, normalized);
+        if (accepted && !builtIn && !isAllowed(finding, ctx.allowlist.entries)) findings.push(finding);
         if (matchText.length === 0) break;
         match = rule.regex.exec(normalized);
       }
