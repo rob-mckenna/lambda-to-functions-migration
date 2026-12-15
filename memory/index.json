@@ -328,5 +328,15 @@
     "status": "active",
     "createdAt": "2026-12-15T19:39:01.259Z",
     "updatedAt": "2026-12-15T19:39:01.259Z"
+  },
+  {
+    "id": "c56f3b85-754c-4517-a170-9a6b30f5da6c",
+    "class": "DECISION",
+    "loadGuidance": "ALWAYS",
+    "title": "Q37–Q39: #72 and #71 revisers; MD047 folded into #72",
+    "path": ".squad\\decisions\\inbox\\rob-mckenna-via-copilot-q37-q39-72-and-71-revisers-md047-folded-into-72-c56f3b85.md",
+    "status": "active",
+    "createdAt": "2026-12-15T21:06:47.131Z",
+    "updatedAt": "2026-12-15T21:06:47.131Z"
   }
 ]
