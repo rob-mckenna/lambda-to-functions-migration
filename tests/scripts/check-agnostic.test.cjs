@@ -574,6 +574,23 @@ test('IDNA CONTEXTO email domains (middle dot, Hebrew geresh/gershayim, Katakana
   for (const domain of domains) assert.ok(!output(result).includes(domain));
 });
 
+test('a rejected or allowlisted email candidate cannot hide a valid address that overlaps it', (t) => {
+  const dir = makeRepo(t, {
+    'rejected-prefix.md': `${at('a', dotted('b', 'c1'))}${at('', dotted('real', 'com'))}\n`,
+    'allowlisted-prefix.md': `${at('a', dotted('example', 'com'))}${at('', dotted('real', 'com'))}\n`,
+    'chain.md': `${at('a', dotted('b', 'c1'))}${at('', dotted('x', 'c1'))}${at('', dotted('real', 'com'))}\n`,
+    'all-rejected.md': `${at('a', dotted('b', 'c1'))}${at('', dotted('x', 'c1'))}\n`,
+    'all-allowlisted.md': `${at('a', dotted('example', 'com'))}${at('', dotted('example', 'com'))}\n`,
+  });
+  const result = runCheck(dir);
+  assert.equal(result.status, 1, output(result));
+  assert.deepEqual(hits(result), [
+    'allowlisted-prefix.md:1 [email-address]',
+    'chain.md:1 [email-address]',
+    'rejected-prefix.md:1 [email-address]',
+  ]);
+});
+
 test('internal-host: package/import exemptions cover only the Java qualified name; URLs and bare hosts are still scanned', (t) => {
   const dir = makeRepo(t, {
     'bare.md': [`x = ${dotted('config', 'corp')};`, `${dotted('data', 'lan')} is down`, `ping ${dotted('svc', 'intra')}`, ''].join('\n'),
@@ -635,6 +652,7 @@ const ADVERSARIAL_LINES = {
   'dotted labels (email, sharepoint, internal-host)': () => 'a.'.repeat(600000),
   'at-signs between labels': () => 'a@a.'.repeat(300000),
   'maximum-length local parts': () => `${'a'.repeat(64)}@x.`.repeat(18000),
+  'overlapping email candidates': () => 'a@b.c1@'.repeat(150000),
   'long domain chains without a valid TLD': () => `a@${'a.'.repeat(120)}1`.repeat(4500),
   'URL-like prefixes': () => `//${'a.'.repeat(20)}`.repeat(25000),
   'hyphenated labels': () => `${'a-'.repeat(31)}a.`.repeat(18000),

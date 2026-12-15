@@ -443,6 +443,9 @@ function scanText(source, ctx) {
         const accepted = !rule.accept || rule.accept(match, normalized);
         if (accepted && !builtIn && !isAllowed(finding, ctx.allowlist.entries)) findings.push(finding);
         if (matchText.length === 0) break;
+        // An email candidate's domain can hold the local part of the next address (two addresses written
+        // back to back), so resume right after its '@' instead of at its end.
+        if (rule.id === 'email-address') rule.regex.lastIndex = match.index + matchText.indexOf('@') + 1;
         match = rule.regex.exec(normalized);
       }
     }

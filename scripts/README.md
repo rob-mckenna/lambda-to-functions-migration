@@ -113,7 +113,10 @@ regression for every rule.
   `url.domainToASCII()` (IDNA/punycode), which decides which characters are allowed. That includes IDNA
   context-dependent punctuation such as the Catalan middle dot, Hebrew geresh/gershayim and the Katakana middle dot.
   A candidate whose domain does not convert to a plausible ASCII domain (letters, digits and hyphens in labels, an
-  alphabetic or punycode TLD) is not flagged.
+  alphabetic or punycode TLD) is not flagged. Where `domainToASCII()` accepts a domain that violates an IDNA
+  context rule (for example `a·l.cat`), it is flagged conservatively, as a deliberate false positive.
+- Email candidates may overlap: scanning resumes right after each candidate's `@`, so a valid address that follows
+  a rejected or allowlisted one with no separator is still found.
 - Distinctive denylist terms work best: very short terms are matched as plain substrings within a line.
 
 ### Output and exit codes
