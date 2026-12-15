@@ -1,0 +1,54 @@
+name: probe lockfile
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lock:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.24.0'
+      - name: Regenerate integrity hashes, keeping versions
+        working-directory: scripts/docs-tools
+        run: |
+          cp package-lock.json "$RUNNER_TEMP/before.json"
+          node -e '
+            const fs = require("fs");
+            const lock = JSON.parse(fs.readFileSync("package-lock.json", "utf8"));
+            let n = 0;
+            for (const [k, v] of Object.entries(lock.packages)) {
+              if (k && typeof v.integrity === "string" && v.integrity.startsWith("sha1-")) { delete v.integrity; n++; }
+            }
+            fs.writeFileSync("package-lock.json", JSON.stringify(lock, null, 2) + "\n");
+            console.log("stripped", n);
+          '
+          npm install --package-lock-only --ignore-scripts
+          npm ci --ignore-scripts
+          node -e '
+            const fs = require("fs");
+            const a = JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP + "/before.json", "utf8")).packages;
+            const b = JSON.parse(fs.readFileSync("package-lock.json", "utf8")).packages;
+            const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+            let diffs = 0, sha1 = 0, kept = 0;
+            for (const k of keys) {
+              if (!a[k] || !b[k]) { console.log("only in one:", k); diffs++; continue; }
+              if (a[k].version !== b[k].version || a[k].resolved !== b[k].resolved) { console.log("changed:", k, a[k].version, b[k].version, a[k].resolved, b[k].resolved); diffs++; }
+              if ((b[k].integrity || "").startsWith("sha1-")) sha1++;
+              if (a[k].integrity && a[k].integrity.startsWith("sha512-") && a[k].integrity !== b[k].integrity) { console.log("sha512 changed:", k); diffs++; }
+            }
+            console.log("version/resolved differences:", diffs, "sha1 left:", sha1);
+          '
+          git diff --stat
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lockfile
+          path: scripts/docs-tools/package-lock.json
