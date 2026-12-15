@@ -2,9 +2,9 @@
 
 | | |
 |---|---|
-| **Status** | Accepted, 2026-12-14. Accepted by Rob McKenna (product owner) |
+| **Status** | Accepted by the product owner, 2026-12-14 |
 | **Date** | 2026-12-14 |
-| **Product-owner decisions** | Q17–Q20 and Q26, 2026-12-14 (see "Decisions (product owner)") |
+| **Product-owner decisions** | Q17–Q20, Q26, Q30 and Q31, 2026-12-14 (see "Decisions (product owner)") |
 | **Owner** | Lead / Migration Architect |
 | **Reviewers** | Platform Engineer (naming), Lab Author (docs), Security & Identity Reviewer (identity and network names) |
 | **Approver** | Product owner |
@@ -113,7 +113,7 @@ and KQL joins.
 |---|---|---|---|
 | `type` | CAF abbreviation for the resource type ([Learn][caf-abbr]) | Tables in §3 | `rg`, `func`, `st`, `kv`, ... |
 | `prefix` | Workload prefix: the Terraform input `name_prefix` | `^[a-z][a-z0-9]{1,3}$` (2–4 characters), not a reserved word | `bx` |
-| `scope` | `shared` or a one-word use for landing-zone resources; otherwise the participant alias | Alias: `^[a-z][a-z0-9]{1,9}$` (2–10 characters), not `shared` or a reserved word | `shared`, `nat`, `jump`, `partner`, `tfstate`; `p01`, `p02`, ... |
+| `scope` | `shared` or a one-word use for landing-zone resources; otherwise the participant alias | Alias: `^[a-z][a-z0-9]{1,9}$` (2–10 characters), not `shared`, `tfstate` or a reserved word | `shared`, `nat`, `jump`, `partner`, `tfstate`; `p01`, `p02`, ... |
 | `role` | Logical function-app role, plus `deploy` for the deployment identity (reserved, §2) | Fixed set | `java`, `node`, `notify`, `deploy` |
 | `instance` | Two-digit instance number, only where a resource repeats | `^[0-9]{2}$` | `01`, `02`, ... |
 | `purpose` | Storage-account purpose code (compact form only) | 1–3 characters | `d` data, `h` Functions host and deployment, `tf` Terraform state |
@@ -138,7 +138,8 @@ employee ID. The facilitator keeps the alias-to-person mapping outside the repos
 - The alias must not contain `microsoft` or `windows`. Storage account names join the prefix and the alias with
   nothing between them, so the check also runs on `<prefix><alias>`: prefix `win` and alias `dows01` would
   otherwise form `stwindows01d7c2e`. The prefix alone is too short to contain either word.
-- The alias must not start with `login`, and must not be `shared`.
+- The alias must not start with `login`, and must not be `shared` or `tfstate`: they would plan the existing
+  resource groups `rg-<prefix>-shared` and `rg-<prefix>-tfstate`.
 
 Terraform copies the list from the Learn page into a local. Each variable validation must refer to its own
 variable, so the prefix check sits in `name_prefix`'s validation, and the alias check in the `participants`
@@ -162,9 +163,12 @@ lowercase hex digest. The state bootstrap script and its test must reproduce thi
 
 | Input (exact bytes) | SHA-256, first 16 hex characters | Suffix |
 |---|---|---|
-| `ABCDEF12-3456-7890-abcd-ef1234567890`, lowercased, no newline | `b0a45058c4b94c71` | `b0a4` (correct) |
-| The same, followed by LF | — | `fb17` (wrong) |
-| The same, followed by CRLF | — | `4bfc` (wrong) |
+| `00000000-0000-0000-0000-000000000000`, no newline | `12b9377cbe7e5c94` | `12b9` (correct) |
+| The same, followed by LF | — | `2b26` (wrong) |
+| The same, followed by CRLF | — | `333b` (wrong) |
+
+The vector has no letters, so it doesn't exercise the lowercasing step; the script's test covers that with an
+uppercase input it builds at runtime.
 
 A trailing newline is the usual mistake: `echo` adds one, and `az account show --query id -o tsv` returns CRLF
 under Git Bash on Windows. PowerShell's hash helpers return uppercase hex, which fails `^[0-9a-f]{4}$`. Trim the
@@ -417,7 +421,7 @@ assignments on the shared Service Bus namespace and Cosmos DB account show whose
 
 - Every name fits its Azure rule for every allowed prefix and alias (§4). The validation patterns for `name_prefix`
   and participant aliases become `^[a-z][a-z0-9]{1,3}$` and `^[a-z][a-z0-9]{1,9}$` (Q17), plus the reserved-word
-  checks of §1 on both the prefix and the alias, and a check that the alias isn't `shared`.
+  checks of §1 on both the prefix and the alias, and a check that the alias isn't `shared` or `tfstate`.
 - Global names don't collide between adopters, and re-applies don't rename anything.
 - **The suffix is fixed at the first apply.** Changing it later replaces the shared Service Bus namespace and Cosmos
   DB account along with every other global name (§1), so the environment runbook's preflight checks name
@@ -449,8 +453,9 @@ assignments on the shared Service Bus namespace and Cosmos DB account show whose
   shows the arithmetic.
 - When the landing zone is built, `terraform plan` for the two test participants (`p01`, `p02`) evaluates the input
   validations and shows every name, and the human plan review before apply checks them against this ADR. The
-  landing-zone tests cover the suffix test vector (§1, `b0a4`), a reserved prefix (`o365`), reserved aliases
-  (`azure`, `shared`) and an invalid `name_suffix` (`ZZZZ`).
+  landing-zone tests cover the suffix test vector (§1, `12b9`), a reserved prefix (`o365`), reserved aliases
+  (`azure`, `shared`, `tfstate`), the prefix and alias pair `win` and `dows01`, whose joined storage account name
+  would contain `windows`, and an invalid `name_suffix` (`ZZZZ`).
 - To verify when the landing zone and app layer are built: Learn's naming-rules page doesn't list Event Grid system
   topics or NAT gateways. The patterns above stay within the 3–50 characters Event Grid allows for topics and the
   1–80 characters allowed for other network resources.
@@ -472,6 +477,11 @@ The product owner answered the open naming questions on 2026-12-14 and accepted 
    (§2). The lab's build specification is clarified to match in a separate change, not in this ADR's change.
 5. **Q26: Review notes and acceptance.** The Platform Engineer's and Lab Author's review notes are applied in this
    change, and the ADR is accepted.
+6. **Q30: Terraform state names.** The state resource group, storage account and container are named as in §3
+   (`rg-<prefix>-tfstate`, `st<prefix>tf<suffix>`, `tfstate`), and `tfstate` is reserved as an alias, like
+   `shared`.
+7. **Q31: Reserved-word check on storage names.** The `microsoft` and `windows` check also runs on the joined
+   `<prefix><alias>` (§1), and the validation tests include the pair `win` and `dows01`.
 
 ## References
 
