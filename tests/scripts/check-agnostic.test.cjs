@@ -423,6 +423,29 @@ test('commit mode: multi-commit output has full short SHAs, honours the range, a
   assert.ok(!output(denied).includes(term));
 });
 
+test('commit mode scans every byte of a message, including U+001E and U+001F, and redacts the output', (t) => {
+  const dir = makeRepo(t, { 'README.md': '# fixture\n' });
+  git(dir, 'commit', '-q', '-m', 'base');
+  const base = git(dir, 'rev-parse', 'HEAD');
+  const term = syntheticTerm();
+  const second = syntheticTerm();
+  git(dir, 'commit', '-q', '--allow-empty', '-m', `subject\n\nbody \u001e after record separator \u001f after unit separator ${term}\n\u001e\u001f\u001e ${second}`);
+  const tricky = git(dir, 'rev-parse', 'HEAD');
+  git(dir, 'commit', '-q', '--allow-empty', '-m', `clean ${syntheticGuid()}`);
+  git(dir, 'commit', '-q', '--allow-empty', '--allow-empty-message', '-m', '');
+  const head = git(dir, 'rev-parse', 'HEAD');
+
+  const result = runCheck(dir, ['--commit-range', `${base}..${head}`], { LAB_DENYLIST: `${term},${second}` });
+  assert.equal(result.status, 1, output(result));
+  assert.match(result.stdout, /3 commit message\(s\)/);
+  assert.deepEqual(hits(result).filter((line) => line.startsWith(`commit:${tricky.slice(0, 12)}:`)), [`commit:${tricky.slice(0, 12)}:3 [denylist-1]`, `commit:${tricky.slice(0, 12)}:4 [denylist-2]`]);
+  assert.ok(hits(result).some((line) => /\[guid\]$/.test(line)));
+  assert.ok(!output(result).includes(term) && !output(result).includes(second));
+
+  const generic = runCheck(dir, ['--commit-range', `${base}..${head}`]);
+  assert.deepEqual(hits(generic).map((line) => line.replace(/^commit:[0-9a-f]{12}/, 'commit')), ['commit:1 [guid]']);
+});
+
 test('commit mode never scans full history: ranges are validated and the default is origin/<base>..HEAD', (t) => {
   const dir = makeRepo(t, { 'README.md': '# fixture\n' });
   git(dir, 'commit', '-q', '-m', 'base');
@@ -517,6 +540,38 @@ test('IDN email domains that need combining marks are flagged after IDNA validat
     'idn.md:6 [email-address]',
   ]);
   assert.ok(!output(result).includes(marked));
+});
+
+test('IDNA CONTEXTO email domains (middle dot, Hebrew geresh/gershayim, Katakana middle dot) are flagged', (t) => {
+  const domains = [
+    dotted('l\u00b7l', 'cat'),
+    dotted('\u05d0\u05f3\u05d1', 'example'),
+    dotted('\u05d0\u05f4\u05d1', 'example'),
+    dotted('\u30a2\u30fb\u30a2', 'jp'),
+  ];
+  const dir = makeRepo(t, {
+    'contexto.md': [
+      ...domains.map((domain) => `contact ${at('person', domain)}, thanks`),
+      `<${at('person', domains[0])}>; (${at('person', domains[3])}).`,
+      '',
+    ].join('\n'),
+    'not-emails.md': [
+      at('person', dotted('example', 'c1')),
+      at('person', dotted('\u0301example', 'dev')),
+      `${at('person', 'example')}, ${dotted('l\u00b7l', 'cat')} without an at sign`,
+      '',
+    ].join('\n'),
+  });
+  const result = runCheck(dir);
+  assert.equal(result.status, 1, output(result));
+  assert.deepEqual(hits(result), [
+    'contexto.md:1 [email-address]',
+    'contexto.md:2 [email-address]',
+    'contexto.md:3 [email-address]',
+    'contexto.md:4 [email-address]',
+    'contexto.md:5 [email-address]',
+  ]);
+  for (const domain of domains) assert.ok(!output(result).includes(domain));
 });
 
 test('internal-host: package/import exemptions cover only the Java qualified name; URLs and bare hosts are still scanned', (t) => {

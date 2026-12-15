@@ -59,7 +59,9 @@ term into the repository.
 
 Commit mode never scans full history. `--commit-range a..b` must be an explicit two-dot range. With only
 `--commit-messages` the range defaults to `origin/${GITHUB_BASE_REF:-main}..HEAD`, which must resolve, otherwise exit 2.
-In CI, check out with `fetch-depth: 0` so the base branch is available.
+In CI, check out with `fetch-depth: 0` so the base branch is available. Messages are read as NUL-delimited
+`git log -z` output (NUL cannot occur in a commit message), so every byte of every message is scanned, including
+control characters such as U+001E and U+001F. Unexpected log output exits 2 rather than skipping a commit.
 
 ### Allowlist (`check-agnostic.allowlist.json`, version 2)
 
@@ -106,9 +108,12 @@ regression for every rule.
   a genuine false positive.
 - `package` and `import` lines are exempt only for the exact Java qualified name ending in `;`. Hosts in URLs, string
   literals or comments on the same line are still scanned.
-- Email domains are matched as Unicode letters, digits and combining marks, then validated and normalised with
-  `url.domainToASCII()` (IDNA/punycode). A candidate whose domain does not convert to a plausible ASCII domain is
-  not flagged.
+- Email domains are extracted as any delimiter-free run of dot-separated labels (whitespace, quotes, brackets, angle
+  brackets, commas, semicolons, colons and slashes end a candidate), then validated and normalised with
+  `url.domainToASCII()` (IDNA/punycode), which decides which characters are allowed. That includes IDNA
+  context-dependent punctuation such as the Catalan middle dot, Hebrew geresh/gershayim and the Katakana middle dot.
+  A candidate whose domain does not convert to a plausible ASCII domain (letters, digits and hyphens in labels, an
+  alphabetic or punycode TLD) is not flagged.
 - Distinctive denylist terms work best: very short terms are matched as plain substrings within a line.
 
 ### Output and exit codes

@@ -82,19 +82,31 @@ function isJavaQualifiedName(line, start, end) {
   return start >= nameStart && end <= nameEnd;
 }
 
+// The email domain candidate is deliberately broad: any run of labels (1-63 characters, 2-127 labels)
+// that contains no delimiter. Which characters are valid, including context-dependent IDNA punctuation
+// (U+00B7, Hebrew geresh/gershayim, Katakana middle dot), is decided by domainToASCII(), not by the regex.
+// Labels exclude '.', so the label/dot structure is unambiguous and matching stays linear.
+const EMAIL_LABEL_CHAR = '[^\\s\\p{Z}\\p{Cc}.@<>()\\[\\]{}"\'`,;:\\\\/|?#*=&!%^~$+\\u3001\\u2018\\u2019\\u201c\\u201d\\u00ab\\u00bb]';
+const EMAIL_REGEX = new RegExp(
+  `[\\p{L}\\p{M}\\p{N}._%+-]{1,64}@(?:${EMAIL_LABEL_CHAR}{1,63}\\.){1,126}${EMAIL_LABEL_CHAR}{2,63}(?!${EMAIL_LABEL_CHAR})`,
+  'giu',
+);
+const ASCII_DOMAIN_LABEL = /^[a-z0-9-]{1,63}$/;
+const ASCII_TLD = /^(?:xn--[a-z0-9-]{1,59}|[a-z]{2,63})$/;
+
 // An email candidate is flagged only when its domain converts through IDNA/punycode to a plausible
-// ASCII domain (labels 1-63, total at most 253, at least two labels, alphabetic non-numeric TLD).
+// ASCII domain (labels 1-63 of letters, digits and hyphens, total at most 253, at least two labels,
+// alphabetic or punycode TLD).
 function isPlausibleEmailDomain(candidate) {
   const ascii = domainToASCII(candidate.slice(candidate.indexOf('@') + 1));
   if (ascii.length === 0 || ascii.length > 253) return false;
   const labels = ascii.split('.');
-  const tld = labels[labels.length - 1];
-  return labels.length >= 2 && tld.length >= 2 && !/^\d+$/.test(tld) && labels.every((label) => label.length >= 1 && label.length <= 63);
+  return labels.length >= 2 && ASCII_TLD.test(labels[labels.length - 1]) && labels.every((label) => ASCII_DOMAIN_LABEL.test(label));
 }
 
 // `accept(match, line)` runs after the regex matches; returning false drops the candidate.
 const GENERIC_RULES = [
-  { id: 'email-address', regex: /[\p{L}\p{M}\p{N}._%+-]{1,64}@(?:[\p{L}\p{M}\p{N}-]{1,63}\.){1,126}(?:xn--[a-z0-9-]{1,59}|[\p{L}\p{M}]{2,63})(?![\p{L}\p{M}\p{N}_])/giu, accept: (match) => isPlausibleEmailDomain(match[0]) },
+  { id: 'email-address', regex: EMAIL_REGEX, accept: (match) => isPlausibleEmailDomain(match[0]) },
   { id: 'guid', regex: /(?<![0-9a-f])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![0-9a-f])/gi },
   { id: 'sharepoint-host', regex: /(?:https?:\/\/)?[A-Z0-9-]{1,63}\.sharepoint\.com\b/gi },
   { id: 'internal-host', regex: INTERNAL_HOST_REGEX, accept: (match, line) => !isJavaQualifiedName(line, match.index, match.index + match[0].length) },
@@ -655,15 +667,19 @@ function resolveCommitRange(root, options) {
 }
 
 function getCommitMessages(root, range, denylistEnv) {
-  const result = runGit(root, ['--no-pager', 'log', '--no-color', '--format=%H%x1f%B%x1e', range], denylistEnv);
+  // NUL cannot occur in a commit message, so it is the only safe delimiter: the output alternates
+  // SHA, message, SHA, message, ... (with -z, git adds a NUL between commits).
+  const result = runGit(root, ['--no-pager', 'log', '-z', '--no-color', '--format=%H%x00%B', range], denylistEnv);
   if (result.status !== 0) {
     throw new Error(`Unable to read commit messages: ${(result.stderr || '').trim() || `git exited ${result.status}`}`);
   }
+  const fields = result.stdout.split('\0');
+  if (fields.length % 2 === 1 && fields[fields.length - 1] === '') fields.pop();
+  if (fields.length % 2 !== 0) throw new Error('Unable to parse commit messages: unexpected git log output');
   const commits = [];
-  for (const record of result.stdout.split('\x1e')) {
-    const separator = record.indexOf('\x1f');
-    if (separator === -1) continue;
-    commits.push({ sha: record.slice(0, separator).trim(), body: record.slice(separator + 1) });
+  for (let i = 0; i < fields.length; i += 2) {
+    if (!/^[0-9a-f]{40,64}$/.test(fields[i])) throw new Error('Unable to parse commit messages: unexpected git log output');
+    commits.push({ sha: fields[i], body: fields[i + 1] });
   }
   return commits;
 }
