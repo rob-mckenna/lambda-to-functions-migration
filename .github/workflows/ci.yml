@@ -242,6 +242,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           ACTOR: ${{ github.actor }}
           REPOSITORY: ${{ github.repository }}
+          REQUIRE_VAR: ${{ vars.REQUIRE_LAB_DENYLIST }}
           BASE_REF: ${{ github.base_ref }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
@@ -264,9 +265,11 @@ jobs:
 
           # The denylist is mandatory only where the secret exists: this repository's own pushes, schedule, release
           # and same-repository pull requests. Forks, Dependabot and the participant edition skip that one rule with a
-          # warning and still run every generic rule.
+          # warning and still run every generic rule. The mandatory mode also waits for the repository variable
+          # REQUIRE_LAB_DENYLIST=true, which the product owner sets once the LAB_DENYLIST secret exists; until then
+          # the main repository skips the rule with the same warning instead of failing every run.
           require=false
-          if [ "$REPOSITORY" = "$CANONICAL_REPOSITORY" ] && [ "$ACTOR" != "dependabot[bot]" ]; then
+          if [ "$REPOSITORY" = "$CANONICAL_REPOSITORY" ] && [ "$REQUIRE_VAR" = "true" ] && [ "$ACTOR" != "dependabot[bot]" ]; then
             if [ "$EVENT_NAME" != "pull_request" ] || [ "$PR_HEAD_REPOSITORY" = "$REPOSITORY" ]; then
               require=true
             fi
