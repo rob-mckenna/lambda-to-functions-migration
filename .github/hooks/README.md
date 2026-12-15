@@ -55,11 +55,20 @@ human gate and least-privilege RBAC for participants remain the real controls.
 - `az group delete`, `az resource delete`, `azd down`, `Remove-AzResourceGroup`, `Remove-AzResource`.
 - ARM/Bicep deployments in Complete mode (`az deployment ... --mode Complete`).
 - Deployment stack delete-all actions (`az stack ... --action-on-unmanage deleteAll`).
-- `az rest --method delete` when the target URL/URI is a resource-group or resource path.
+- `az rest --method delete` (also `-m`, any case, or an abbreviation such as `--meth`) against any Azure Resource
+  Manager path: `management.*` hosts (public and sovereign clouds) and relative `/subscriptions/...`,
+  `/providers/...`, `/tenants/...` and management-group paths. Other hosts are not affected.
 - `terragrunt destroy` and `terragrunt run-all destroy`.
 - PowerShell encoded command flags (`-EncodedCommand`, `-enc`, `-e`, `-ec`).
-- `Start-Process ... -ArgumentList @(...)` when the launched command is destructive.
-- Destructive `python -m azure.cli` / `py -m azure.cli` forms (same rules as `az`).
+- `Start-Process` with a destructive command, whether the program and arguments are given positionally, by
+  parameter name or abbreviation (`-File`, `-Arg`), as `-Name:value`, or as `-ArgumentList @(...)`. If the
+  parameters cannot be bound with certainty (unknown, ambiguous or computed names) and a protected program or
+  Python launcher is named, it is denied instead of skipped.
+- Destructive Azure CLI run as a Python module: `python`, `python3`, `python3.x`, `pythonw`, `py` (with or
+  without a path or `.exe`), `-m azure.cli`, `-mazure.cli`, `-Im azure.cli`. A computed module
+  (`python -m $MOD group delete`) is denied when the arguments are destructive Azure CLI arguments.
+- Terraform run in a container, including images pinned by digest (`hashicorp/terraform@sha256:...`) and
+  registry host/port references.
 
 How it matches: the command is read several ways and denied if any reading denies it.
 

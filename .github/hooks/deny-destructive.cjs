@@ -209,11 +209,19 @@ function lex(command, options = {}) {
   return statements;
 }
 
-// Executable name as the OS would resolve it: no path, no extension, lowercase.
+// Executable name as the OS would resolve it: no path, no extension, lowercase. A container image
+// reference (`registry:5000/hashicorp/terraform:1.9@sha256:...`) is reduced to its repository basename:
+// the digest (`@...`) and then the tag (`:...`) are cut off the last path segment.
 function exeName(value) {
   const last = value.split(/[\\/]/).filter(Boolean).pop() || '';
-  const withNoTag = last.includes(':') ? last.split(':')[0] : last;
-  return withNoTag.toLowerCase().replace(/\.(exe|cmd|bat|com|ps1|sh)$/, '');
+  const noDigest = last.includes('@') ? last.slice(0, last.indexOf('@')) : last;
+  const noTag = noDigest.includes(':') ? noDigest.slice(0, noDigest.indexOf(':')) : noDigest;
+  return noTag.toLowerCase().replace(/\.(exe|cmd|bat|com|ps1|sh)$/, '');
+}
+
+// python, python3, python3.12, python3.13t, pythonw, py, pyw, pypy3 (path and .exe are already stripped by exeName).
+function isPythonName(name) {
+  return /^(?:py(?:thon)?w?|pypy)(?:\d+(?:\.\d+)*[a-z]{0,2})?$/.test(name);
 }
 
 function positionalTokens(args, valueFlags, assumeValue) {
@@ -362,13 +370,59 @@ function findFlagValues(args, flagNames) {
   return values;
 }
 
+// A DELETE aimed at Azure Resource Manager at any scope: the management host (public and sovereign clouds),
+// or an ARM-relative path (`az rest` resolves it against the ARM endpoint) for subscription, provider,
+// management-group, tenant and resource-group paths. Linear: every alternative is anchored.
+const ARM_HOST_URL = /^[a-z][a-z0-9+.-]*:\/\/management\.[a-z0-9.-]+(?::\d+)?(?:[/?#]|$)/;
+const ARM_RELATIVE_PATH = /^\/*(?:subscriptions|providers|tenants|managementgroups|resourcegroups|resources)(?:[/?#]|$)/;
+
 function isResourceDeleteTarget(value) {
-  return /\/resourcegroups(?:\/|\?|$)|\/resources(?:\/|\?|$)/i.test(value);
+  const url = value.trim();
+  return ARM_HOST_URL.test(url) || ARM_RELATIVE_PATH.test(url) || /\/resourcegroups(?:\/|\?|$)|\/resources(?:\/|\?|$)/i.test(url);
+}
+
+// `az rest` parses options with argparse, which accepts a unique prefix of a long option (`--meth delete`)
+// and a value attached to a short option (`-mdelete`).
+function findAzRestFlagValues(args, longNames, shortNames) {
+  const values = [];
+  for (let i = 0; i < args.length; i += 1) {
+    const raw = args[i].text;
+    const make = (text, skip) => ({
+      text: text.toLowerCase(),
+      dynamic: args[i].dynamic === true,
+      prefix: (args[i].prefix || '').slice(skip),
+    });
+    let matched = false;
+    let attachedAt = -1;
+    if (raw.startsWith('--')) {
+      const eq = raw.indexOf('=');
+      const name = raw.slice(2, eq === -1 ? raw.length : eq).toLowerCase();
+      if (name && longNames.some((long) => long.startsWith(name))) {
+        matched = true;
+        attachedAt = eq === -1 ? -1 : eq + 1;
+      }
+    } else if (raw.startsWith('-') && raw.length > 1 && shortNames.has(raw[1].toLowerCase())) {
+      matched = true;
+      attachedAt = raw.length > 2 ? (raw[2] === '=' ? 3 : 2) : -1;
+    }
+    if (!matched) {
+      continue;
+    }
+    if (attachedAt !== -1) {
+      values.push(make(raw.slice(attachedAt), attachedAt));
+    } else if (args[i + 1]) {
+      values.push({ text: args[i + 1].text.toLowerCase(), dynamic: args[i + 1].dynamic === true, prefix: args[i + 1].prefix || '' });
+      i += 1;
+    } else {
+      values.push(make('', 0));
+    }
+  }
+  return values;
 }
 
 function evaluateAz(args) {
-  const methods = findFlagValues(args, AZ_REST_METHOD_FLAGS);
-  const urls = findFlagValues(args, AZ_REST_URL_FLAGS);
+  const methods = [...findFlagValues(args, AZ_REST_METHOD_FLAGS), ...findAzRestFlagValues(args, ['method'], new Set(['m']))];
+  const urls = [...findFlagValues(args, AZ_REST_URL_FLAGS), ...findAzRestFlagValues(args, ['url', 'uri'], new Set(['u']))];
   const modes = findFlagValues(args, AZ_MODE_FLAGS);
   const stackActions = findFlagValues(args, AZ_STACK_ACTION_FLAGS);
 
@@ -396,7 +450,7 @@ function evaluateAz(args) {
         return deny(
           methodIsDynamic || urls.some((url) => url.dynamic)
             ? `Blocked Azure CLI: \`az rest --method delete\` against resources is generated at run time.${DYNAMIC_REASON}`
-            : 'Blocked destructive Azure CLI command: az rest --method delete targeting Azure resources/resource groups. Human-only (guardrail 9).',
+            : 'Blocked destructive Azure CLI command: az rest --method delete targeting an Azure Resource Manager path. Human-only (guardrail 9).',
         );
       }
       if (urls.some((url) => url.dynamic)) {
@@ -455,21 +509,58 @@ function evaluateTerragrunt(args) {
   return ALLOW;
 }
 
+// `python -m MODULE`, including the forms Python's own option parser accepts: `-mMODULE`, and `-m` at the
+// end of a cluster of argument-less flags (`-Im`, `-um`, `-Em`).
+const PYTHON_MODULE_FLAG = /^-[bBdEhiIOPqRsSuvVx]*m(.*)$/;
+const AZURE_CLI_MODULE = /^azure\.cli(?:\.__main__)?$/;
+
+// Azure CLI words that make a command destructive, wherever they sit. Used when the program (the Python module)
+// is computed and the arguments cannot be tied to a command grammar.
+function mentionsAzDestructiveWords(tokens) {
+  const words = tokens
+    .map((token) => token.text.toLowerCase())
+    .join(' ')
+    .split(/[\s=,;:'"`(){}[\]|&<>]+/)
+    .map((word) => word.replace(/^-+/, ''))
+    .filter(Boolean);
+  const has = (word) => words.includes(word);
+  return (
+    (has('group') && has('delete')) ||
+    (has('resource') && has('delete')) ||
+    (has('mode') && has('complete')) ||
+    (has('action-on-unmanage') && has('deleteall')) ||
+    (has('rest') && has('delete') && tokens.some((token) => isResourceDeleteTarget(token.text)))
+  );
+}
+
+// Azure CLI run as a module of any Python launcher spelling. A module that is computed at run time
+// (`python -m $MOD group delete`) could be azure.cli, so it is judged as if it were.
 function evaluatePythonAzureCli(args) {
+  let judgedDynamic = false;
   for (let i = 0; i < args.length; i += 1) {
     const text = args[i].text.toLowerCase();
-    if (text === '-m' || text === '--module') {
-      if (!args[i + 1]) {
-        continue;
-      }
-      if (args[i + 1].text.toLowerCase() !== 'azure.cli') {
-        i += 1;
-        continue;
-      }
-      return evaluateAz(args.slice(i + 2));
+    const attached = PYTHON_MODULE_FLAG.exec(text);
+    const separate = text === '--module' || (attached !== null && attached[1] === '');
+    const module = separate ? args[i + 1] : attached !== null ? args[i] : undefined;
+    if (!module) {
+      continue;
     }
-    if (text.startsWith('-m') && text.slice(2).toLowerCase() === 'azure.cli') {
-      return evaluateAz(args.slice(i + 1));
+    const moduleText = separate ? module.text.toLowerCase() : attached[1].replace(/^=/, '');
+    const rest = () => args.slice(separate ? i + 2 : i + 1);
+    if (AZURE_CLI_MODULE.test(moduleText)) {
+      return evaluateAz(rest());
+    }
+    // Judged once: later computed modules see a suffix of the same arguments, which keeps the scan linear.
+    if (module.dynamic && !judgedDynamic) {
+      judgedDynamic = true;
+      const following = rest();
+      const verdict = evaluateAz(following);
+      if (verdict.deny || mentionsAzDestructiveWords(following)) {
+        return deny(
+          'the module after -m is generated at run time and could be azure.cli, and the arguments are destructive Azure CLI arguments. ' +
+          'Spell the module out (guardrail 9).',
+        );
+      }
     }
   }
   return ALLOW;
@@ -624,6 +715,141 @@ function hasPowerShellEncodedFlag(args) {
   return false;
 }
 
+// Start-Process parameters: canonical name -> how it consumes arguments. PowerShell binds any unambiguous
+// prefix of a parameter or alias, case-insensitively (`-File`, `-Arg`, `-ArgumentL`).
+const START_PROCESS_PARAMS = {
+  filepath: 'target', argumentlist: 'arguments',
+  credential: 'value', workingdirectory: 'value', redirectstandarderror: 'value', redirectstandardinput: 'value',
+  redirectstandardoutput: 'value', verb: 'value', windowstyle: 'value',
+  loaduserprofile: 'switch', nonewwindow: 'switch', passthru: 'switch', wait: 'switch', usenewenvironment: 'switch',
+  // Common parameters.
+  verbose: 'switch', debug: 'switch', whatif: 'switch', confirm: 'switch',
+  erroraction: 'value', warningaction: 'value', informationaction: 'value', progressaction: 'value',
+  errorvariable: 'value', warningvariable: 'value', informationvariable: 'value', outvariable: 'value',
+  outbuffer: 'value', pipelinevariable: 'value',
+};
+const START_PROCESS_NAMES = new Map([
+  ...Object.keys(START_PROCESS_PARAMS).map((name) => [name, name]),
+  ['args', 'argumentlist'], ['path', 'filepath'], ['pspath', 'filepath'],
+  ['ea', 'erroraction'], ['wa', 'warningaction'], ['infa', 'informationaction'], ['proga', 'progressaction'],
+  ['ev', 'errorvariable'], ['wv', 'warningvariable'], ['iv', 'informationvariable'], ['ov', 'outvariable'],
+  ['ob', 'outbuffer'], ['pv', 'pipelinevariable'], ['wi', 'whatif'], ['cf', 'confirm'], ['vb', 'verbose'], ['db', 'debug'],
+]);
+
+function resolveStartProcessParam(name) {
+  const lower = name.toLowerCase();
+  if (START_PROCESS_NAMES.has(lower)) {
+    return START_PROCESS_NAMES.get(lower);
+  }
+  const matches = new Set();
+  for (const [candidate, canonical] of START_PROCESS_NAMES) {
+    if (lower !== '' && candidate.startsWith(lower)) {
+      matches.add(canonical);
+    }
+  }
+  return matches.size === 1 ? [...matches][0] : null;
+}
+
+// Reads one Start-Process invocation (tokens from..to): the program and the words passed to it, from
+// named parameters (also abbreviated, or `-Name:value`) and positional ones (FilePath, then ArgumentList).
+// `complete` is false when anything could not be bound with certainty, in which case the caller must not
+// treat the program as handled.
+function analyzeStartProcess(tokens, from, to) {
+  let complete = true;
+  let target = null;
+  let targetIndex = -1;
+  let targetBound = false;
+  let argumentsBound = false;
+  let arrayUsed = false;
+  const argumentWords = [];
+  const positional = [];
+
+  for (let j = from; j < to; j += 1) {
+    const current = tokens[j];
+    // A quoted word is a value, even when it starts with a dash (`'-chdir=x'`).
+    if (current.quoted || !current.text.startsWith('-') || current.text === '-') {
+      positional.push(j);
+      continue;
+    }
+    const body = current.text.slice(1);
+    const colon = body.indexOf(':');
+    const canonical = resolveStartProcessParam(colon === -1 ? body : body.slice(0, colon));
+    if (canonical === null) {
+      complete = false;
+      continue;
+    }
+    const kind = START_PROCESS_PARAMS[canonical];
+    if (kind === 'switch') {
+      continue;
+    }
+
+    let value = colon === -1 ? '' : body.slice(colon + 1);
+    let valueIndex = -1;
+    if (value === '') {
+      if (j + 1 >= to) {
+        complete = false;
+        continue;
+      }
+      j += 1;
+      valueIndex = j;
+      value = tokens[j].text;
+    }
+    if (kind === 'target') {
+      complete = complete && !targetBound;
+      targetBound = true;
+      target = value;
+      targetIndex = valueIndex;
+    } else if (kind === 'arguments') {
+      complete = complete && !argumentsBound;
+      argumentsBound = true;
+      if (value === '@' && valueIndex !== -1) {
+        // @( ... ): the parentheses are gone by now, so the words up to the next parameter are the array.
+        arrayUsed = true;
+        while (j + 1 < to && (tokens[j + 1].quoted || !tokens[j + 1].text.startsWith('-'))) {
+          j += 1;
+          argumentWords.push(...splitArgumentWords(tokens[j].text));
+        }
+      } else {
+        argumentWords.push(...splitArgumentWords(value));
+      }
+    }
+  }
+
+  let next = 0;
+  if (!targetBound && next < positional.length) {
+    targetIndex = positional[next];
+    target = tokens[targetIndex].text;
+    next += 1;
+  }
+  for (; next < positional.length; next += 1) {
+    argumentWords.push(...splitArgumentWords(tokens[positional[next]].text));
+  }
+  // `-ArgumentList @(...)` swallows a program written after the array, so none is known.
+  if (arrayUsed && target === null) {
+    complete = false;
+  }
+  return { complete, target, targetIndex, argumentWords };
+}
+
+function splitArgumentWords(text) {
+  return text.split(',').map((word) => word.trim()).filter(Boolean);
+}
+
+// Does any word of tokens[from..to] name a protected program (or a Python launcher that could run Azure CLI)?
+function segmentNamesProgram(tokens, from, to) {
+  for (let k = from; k < to; k += 1) {
+    if (
+      tokens[k].text.split(/[\s,;&|(){}<>`$"'=]+/).some((word) => {
+        const name = exeName(word);
+        return isProtectedName(name) || isPythonName(name);
+      })
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function evaluateStatement(tokens, depth) {
   const exes = tokens.map((token) => (token.text.startsWith('-') ? '' : exeName(token.text)));
   // codeShell: the shell that will parse a quoted argument as code; 'text' while it is only data.
@@ -668,52 +894,30 @@ function evaluateStatement(tokens, depth) {
       continue;
     }
 
-    let targetIndex = null;
-    let argumentWords = [];
-    for (let j = i + 1; j < tokens.length; j += 1) {
-      const current = tokens[j];
-      const lower = current.text.toLowerCase();
-      if (lower === '-filepath' || lower === '-file') {
-        if (tokens[j + 1]) {
-          targetIndex = j + 1;
-          j += 1;
-        }
-        continue;
-      }
-      if (lower === '-argumentlist' || lower === '-args') {
-        if (!tokens[j + 1]) {
-          break;
-        }
-        const head = tokens[j + 1];
-        if (head.text === '@' && tokens[j + 2]) {
-          argumentWords = tokens.slice(j + 2).flatMap((tokenValue) =>
-            tokenValue.text
-              .split(',')
-              .map((word) => word.trim())
-              .filter(Boolean),
-          );
-          j = tokens.length;
-        } else {
-          argumentWords = head.text.split(',').map((word) => word.trim()).filter(Boolean);
-          j += 1;
-        }
-        continue;
-      }
-      if (!current.text.startsWith('-') && targetIndex === null) {
-        targetIndex = j;
-      }
+    // Each Start-Process owns the tokens up to the next one, keeping the scan linear.
+    let end = i + 1;
+    while (end < tokens.length && exes[end] !== 'start-process') {
+      end += 1;
     }
-
-    if (targetIndex === null) {
+    const call = analyzeStartProcess(tokens, i + 1, end);
+    if (!call.complete) {
+      if (segmentNamesProgram(tokens, i + 1, end)) {
+        return deny(
+          'Blocked Start-Process: its parameters could not be fully analysed (unknown, ambiguous or computed parameter name) ' +
+          'and it names a protected program (terraform, tofu, terragrunt, az, azd, python). Spell the parameters out in full (guardrail 9).',
+        );
+      }
+      continue;
+    }
+    if (call.target === null) {
       continue;
     }
 
-    wrappedProgramIndexes.add(targetIndex);
-    if (argumentWords.length === 0) {
-      continue;
+    // Skipped by the scan below only because its whole invocation is analysed here.
+    if (call.targetIndex !== -1) {
+      wrappedProgramIndexes.add(call.targetIndex);
     }
-
-    const synthetic = `${tokens[targetIndex].text} ${argumentWords.join(' ')}`.trim();
+    const synthetic = `${call.target} ${call.argumentWords.join(' ')}`.trim();
     const verdict = evaluateCommand(synthetic, depth + 1, null);
     if (verdict.deny) {
       return deny(`Blocked Start-Process invocation: ${verdict.reason}`);
@@ -733,8 +937,12 @@ function evaluateStatement(tokens, depth) {
     if (wrappedProgramIndexes.has(i)) {
       continue;
     }
-    if (exes[i] === 'python' || exes[i] === 'py') {
-      const verdict = evaluatePythonAzureCli(tokens.slice(i + 1));
+    if (isPythonName(exes[i])) {
+      let stop = i + 1;
+      while (stop < tokens.length && !isPythonName(exes[stop]) && !isProtectedName(exes[stop])) {
+        stop += 1;
+      }
+      const verdict = evaluatePythonAzureCli(tokens.slice(i + 1, stop));
       if (verdict.deny) {
         return deny(`Blocked Azure CLI via ${exes[i]} -m azure.cli: ${verdict.reason}`);
       }
@@ -1173,7 +1381,7 @@ function mentionsDestructiveVerb(command) {
       (/\baz\b/.test(line) && /\bresource\b/.test(line) && /\bdelete\b/.test(line)) ||
       (/\baz\b/.test(line) && /\bdeployment\b/.test(line) && /--mode(?:=|\s+)complete\b/.test(line)) ||
       (/\baz\b/.test(line) && /\bstack\b/.test(line) && /--action-on-unmanage(?:=|\s+)deleteall\b/.test(line)) ||
-      (/\baz\b/.test(line) && /\brest\b/.test(line) && /--method(?:=|\s+)delete\b/.test(line) && /\/resourcegroups\/|\/resources\//.test(line)) ||
+      (/\baz\b/.test(line) && /\brest\b/.test(line) && /(?:--m[a-z]*(?:=|\s+)|\s-m(?:=|\s+)?)delete\b/.test(line) && /\/(?:subscriptions|providers|tenants|managementgroups|resourcegroups|resources)\/|\/\/management\./.test(line)) ||
       (/\bazd\b/.test(line) && /\bdown\b/.test(line)) ||
       line.includes('remove-azresourcegroup') ||
       line.includes('remove-azresource') ||
