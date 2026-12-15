@@ -1,15 +1,16 @@
 name: CI
 
 # Repository checks for pull requests and main. Build-time tooling only: nothing here signs in to Azure, uses OIDC or
-# deploys. Required checks: the `CI result` job (it needs every blocking job below) and `Denylist scan` from
-# denylist-scan.yml (a separate, trusted workflow: this one is controlled by the pull request, so it never gets the
-# LAB_DENYLIST secret).
+# deploys. Required checks: the `CI result` job (it needs every blocking job below) and the `Denylist scan` commit
+# status, posted by denylist-scan.yml (a separate, trusted workflow that `workflow_run` starts from main after
+# denylist-trigger.yml; this workflow is controlled by the pull request, so it never gets the LAB_DENYLIST secret).
 #
 # Triggers
 #   pull_request / push to main   every job; the dev-container job only when `.devcontainer/**` changed
 #   schedule (weekly) / dispatch  every job, plus the external link check; the dev-container job always runs
 #   release (published)           every job; the dev-container job always runs
-# `pull_request_target` is deliberately not used here: pull-request code never runs with write access or secrets.
+# `pull_request_target` is deliberately not used by the CI and denylist workflows: pull-request code never runs with
+# write access or secrets, and GitHub blocks that event by default in public repositories.
 
 on:
   pull_request:
@@ -220,7 +221,8 @@ jobs:
         run: node scripts/docs-check.mjs links:relative
 
   # Generic customer-agnostic rules only. This workflow is controlled by the pull request, so it never receives the
-  # LAB_DENYLIST secret. The denylist rule runs in .github/workflows/denylist-scan.yml, from trusted code.
+  # LAB_DENYLIST secret. The denylist rule runs in .github/workflows/denylist-scan.yml, from trusted code, and is
+  # reported as the `Denylist scan` commit status.
   check-agnostic:
     name: check-agnostic (generic rules)
     runs-on: ubuntu-24.04
