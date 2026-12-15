@@ -1,13 +1,15 @@
 name: CI
 
 # Repository checks for pull requests and main. Build-time tooling only: nothing here signs in to Azure, uses OIDC or
-# deploys. Required checks: the `CI result` job (it needs every blocking job below).
+# deploys. Required checks: the `CI result` job (it needs every blocking job below) and `Denylist scan` from
+# denylist-scan.yml (a separate, trusted workflow: this one is controlled by the pull request, so it never gets the
+# LAB_DENYLIST secret).
 #
 # Triggers
 #   pull_request / push to main   every job; the dev-container job only when `.devcontainer/**` changed
 #   schedule (weekly) / dispatch  every job, plus the external link check; the dev-container job always runs
 #   release (published)           every job; the dev-container job always runs
-# `pull_request_target` is deliberately not used: pull-request code never runs with write access or a fork's secrets.
+# `pull_request_target` is deliberately not used here: pull-request code never runs with write access or secrets.
 
 on:
   pull_request:
@@ -31,8 +33,6 @@ env:
   NODE_VERSION: '24.24.0'
   JAVA_VERSION: '21'
   TERRAFORM_VERSION: '1.17.3'
-  # Repository that holds the LAB_DENYLIST secret. Forks and the participant edition do not.
-  CANONICAL_REPOSITORY: rob-mckenna/lambda-to-functions-migration
 
 defaults:
   run:
@@ -219,8 +219,10 @@ jobs:
       - name: Relative links and fragments resolve
         run: node scripts/docs-check.mjs links:relative
 
+  # Generic customer-agnostic rules only. This workflow is controlled by the pull request, so it never receives the
+  # LAB_DENYLIST secret. The denylist rule runs in .github/workflows/denylist-scan.yml, from trusted code.
   check-agnostic:
-    name: check-agnostic
+    name: check-agnostic (generic rules)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -235,17 +237,13 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
 
-      # No secret in this step. Event data reaches the script through env, never through ${{ }} inside run.
-      - name: Choose the commit range and whether the denylist is mandatory
+      # Event data reaches the script through env, never through ${{ }} inside run.
+      - name: Choose the commit range
         id: scan
         env:
           EVENT_NAME: ${{ github.event_name }}
-          ACTOR: ${{ github.actor }}
-          REPOSITORY: ${{ github.repository }}
-          REQUIRE_VAR: ${{ vars.REQUIRE_LAB_DENYLIST }}
           BASE_REF: ${{ github.base_ref }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          PR_HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
           PUSH_BEFORE: ${{ github.event.before }}
           PUSH_SHA: ${{ github.sha }}
         run: |
@@ -263,33 +261,16 @@ jobs:
               ;;
           esac
 
-          # The denylist is mandatory only where the secret exists: this repository's own pushes, schedule, release
-          # and same-repository pull requests. Forks, Dependabot and the participant edition skip that one rule with a
-          # warning and still run every generic rule. The mandatory mode also waits for the repository variable
-          # REQUIRE_LAB_DENYLIST=true, which the product owner sets once the LAB_DENYLIST secret exists; until then
-          # the main repository skips the rule with the same warning instead of failing every run.
-          require=false
-          if [ "$REPOSITORY" = "$CANONICAL_REPOSITORY" ] && [ "$REQUIRE_VAR" = "true" ] && [ "$ACTOR" != "dependabot[bot]" ]; then
-            if [ "$EVENT_NAME" != "pull_request" ] || [ "$PR_HEAD_REPOSITORY" = "$REPOSITORY" ]; then
-              require=true
-            fi
-          fi
-
           echo "range=$range" >> "$GITHUB_OUTPUT"
-          echo "require=$require" >> "$GITHUB_OUTPUT"
-          echo "commit range: ${range:-none}; denylist required: $require"
+          echo "commit range: ${range:-none}"
 
-      # The only step that sees LAB_DENYLIST. The script never prints a term or matched text, and nothing here echoes
-      # the variable or enables shell tracing.
-      - name: Scan tracked files and commit messages
+      # The script prints a warning that the denylist rule was skipped: expected here, the Denylist scan workflow owns it.
+      - name: Scan tracked files and commit messages (generic rules)
         env:
-          LAB_DENYLIST: ${{ secrets.LAB_DENYLIST }}
           RANGE: ${{ steps.scan.outputs.range }}
-          REQUIRE_DENYLIST: ${{ steps.scan.outputs.require }}
         run: |
           args=()
           if [ -n "$RANGE" ]; then args+=(--commit-range "$RANGE"); fi
-          if [ "$REQUIRE_DENYLIST" = "true" ]; then args+=(--require-denylist); fi
           node scripts/check-agnostic "${args[@]}"
 
   terraform:

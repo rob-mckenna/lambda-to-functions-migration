@@ -1,0 +1,152 @@
+name: Denylist scan
+
+# Runs the customer-agnostic scan WITH the private LAB_DENYLIST secret. It is a separate workflow because a workflow
+# that a pull request can edit must never receive that secret.
+#
+# Trust boundary
+#   * `pull_request_target`, `push` and `schedule` all run the workflow file from the default branch (main), so a pull
+#     request cannot change this file or the secret's exposure. It runs nothing from the pull request.
+#   * The scanner (scripts/check-agnostic and its allowlist) is checked out from main into `trusted/`. The pull
+#     request revision is checked out into `target/` and is only data: the scanner reads its files and commit
+#     messages. No script, action, config or package from `target/` is executed, installed or sourced.
+#   * LAB_DENYLIST is passed to exactly one step, the scan. No step before it has the secret, nothing caches or
+#     uploads anything, the scanner never prints a term or matched text, and the checkouts keep no credentials.
+#   * Only same-repository pull requests are scanned with the secret. Fork pull requests (and Dependabot, which
+#     cannot read repository secrets) skip with a warning; a fork could otherwise probe the secret by pass or fail.
+#   * The scan fails closed (`--require-denylist`): a missing or empty secret is an error, never a skip. The only
+#     skips are listed in the "Decide" step and are not decided by any repository variable.
+#
+# Bootstrap: the scanner that runs is the one on main. A pull request that adds a flag or a rule to
+# scripts/check-agnostic only takes effect for this scan after it merges, and this workflow must not use a flag that
+# main does not have yet (the scanner exits 2 on an unknown flag, which fails the check). Land the scanner change
+# first, then the workflow change. An allowlist change follows the same order, because the allowlist is read from main.
+# The first run of this file is the push to main after it merges; a pull request cannot introduce it.
+
+on:
+  pull_request_target:
+    branches: [main]
+  push:
+    branches: [main]
+  schedule:
+    - cron: '41 5 * * 1'
+
+concurrency:
+  group: denylist-scan-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request_target' }}
+
+permissions:
+  contents: read
+
+env:
+  NODE_VERSION: '24.24.0'
+  # Repository that holds the LAB_DENYLIST secret. Copies of the repository (participant edition) do not.
+  CANONICAL_REPOSITORY: rob-mckenna/lambda-to-functions-migration
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  denylist-scan:
+    name: Denylist scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      # No secret and no checkout yet. Event data reaches the script through env, never through ${{ }} inside run.
+      - name: Decide whether the denylist scan applies
+        id: decide
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REPOSITORY: ${{ github.repository }}
+          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          # The secret is only ever used from code on the default branch.
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error title=Denylist scan::Unexpected ref $GITHUB_REF; this workflow only runs from main."
+            exit 1
+          fi
+
+          scan=true
+          if [ "$REPOSITORY" != "$CANONICAL_REPOSITORY" ]; then
+            scan=false
+            echo "::warning title=Denylist scan skipped::$REPOSITORY is not $CANONICAL_REPOSITORY, which holds the LAB_DENYLIST secret."
+          elif [ "$EVENT_NAME" = "pull_request_target" ]; then
+            if [ "$HEAD_REPOSITORY" != "$REPOSITORY" ]; then
+              scan=false
+              echo "::warning title=Denylist scan skipped::Pull requests from forks never receive the LAB_DENYLIST secret. The scan runs when the change reaches main."
+            elif [ "$ACTOR" = "dependabot[bot]" ]; then
+              scan=false
+              echo "::warning title=Denylist scan skipped::Dependabot cannot read repository secrets. The scan runs when the change reaches main."
+            fi
+          fi
+          echo "scan=$scan" >> "$GITHUB_OUTPUT"
+
+      # The default ref here is the tip of main (push, schedule) or of the pull request's base branch main
+      # (pull_request_target): trusted code only. Only the scanner and its allowlist are checked out.
+      - name: Check out the trusted scanner from main
+        if: steps.decide.outputs.scan == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: trusted
+          sparse-checkout: |
+            /scripts/check-agnostic
+            /scripts/check-agnostic.allowlist.json
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Set up Node.js
+        if: steps.decide.outputs.scan == 'true'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      # The content to scan, as data. For a pull request this is the head commit of a same-repository branch.
+      - name: Check out the content to scan (data only, full history for the commit-message scan)
+        if: steps.decide.outputs.scan == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          path: target
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Choose the commit range
+        id: range
+        if: steps.decide.outputs.scan == 'true'
+        working-directory: target
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_SHA: ${{ github.sha }}
+        run: |
+          range=""
+          case "$EVENT_NAME" in
+            pull_request_target)
+              range="origin/${BASE_REF}..${PR_HEAD_SHA}"
+              ;;
+            push)
+              if [[ "$PUSH_BEFORE" =~ ^0+$ ]] || ! git cat-file -e "${PUSH_BEFORE}^{commit}" 2>/dev/null; then
+                echo "::notice title=Denylist scan::The previous commit of this push is unknown (new branch or force push); commit messages are not scanned, files are."
+              else
+                range="${PUSH_BEFORE}..${PUSH_SHA}"
+              fi
+              ;;
+          esac
+          echo "range=$range" >> "$GITHUB_OUTPUT"
+          echo "commit range: ${range:-none}"
+
+      # The only step that sees LAB_DENYLIST. The scanner and its allowlist come from `trusted/`; the working
+      # directory `target/` is what gets scanned.
+      - name: Scan tracked files and commit messages with the denylist
+        if: steps.decide.outputs.scan == 'true'
+        working-directory: target
+        env:
+          LAB_DENYLIST: ${{ secrets.LAB_DENYLIST }}
+          RANGE: ${{ steps.range.outputs.range }}
+        run: |
+          args=(--require-denylist --allowlist "$GITHUB_WORKSPACE/trusted/scripts/check-agnostic.allowlist.json")
+          if [ -n "$RANGE" ]; then args+=(--commit-range "$RANGE"); fi
+          node "$GITHUB_WORKSPACE/trusted/scripts/check-agnostic" "${args[@]}"
