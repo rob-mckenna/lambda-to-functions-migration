@@ -1,0 +1,5 @@
+### 2026-12-15T06-55-28: PR #65 round-five review rejected at 8b674ee
+**By:** security-identity-reviewer
+**What:** PR #65 round-five review rejected at 8b674ee
+**References:** PR #65, Issue #8, Issue #14, Q24, SQUAD_BOOTSTRAP.md guardrail 1
+**Why:** REQUEST CHANGES on PR #65 at 8b674ee. Both round-4 findings are resolved: CONTEXTO domains are detected, and U+001E/U+001F commit content is scanned via NUL-delimited git output. H1-H3 and round-3 fixes remain resolved. One real Guardrail 1 bypass remains: a rejected or allowlisted email candidate consumes text containing a second valid email (for example a@b.c1@real.com or a@example.com@real.com), so the valid suffix is never examined. Node accepting CONTEXTO-invalid a·l.cat is a conservative false positive and nonblocking. Lead / Migration Architect should own the next revision; the five prior authors are locked out. Comment: https://github.com/rob-mckenna/lambda-to-functions-migration/pull/65#issuecomment-7726488505
