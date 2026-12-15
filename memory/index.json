@@ -348,5 +348,15 @@
     "status": "active",
     "createdAt": "2026-12-15T22:04:42.801Z",
     "updatedAt": "2026-12-15T22:04:42.801Z"
+  },
+  {
+    "id": "a1bf84fc-7e27-4733-b4f5-e9c3eaa5d9e3",
+    "class": "DECISION",
+    "loadGuidance": "ALWAYS",
+    "title": "#72 Q42-Q43, #71 Q44, Fix all choices",
+    "path": ".squad\\decisions\\inbox\\rob-mckenna-via-copilot-72-q42-q43-71-q44-fix-all-choices-a1bf84fc.md",
+    "status": "active",
+    "createdAt": "2026-12-15T22:38:18.018Z",
+    "updatedAt": "2026-12-15T22:38:18.018Z"
   }
 ]
