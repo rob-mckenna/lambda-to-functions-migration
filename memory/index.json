@@ -248,5 +248,15 @@
     "status": "active",
     "createdAt": "2026-12-14T20:29:51.935Z",
     "updatedAt": "2026-12-14T20:29:51.935Z"
+  },
+  {
+    "id": "a821e410-6a76-4cc8-8c3b-238da50f4dbd",
+    "class": "DECISION",
+    "loadGuidance": "ALWAYS",
+    "title": "Q21: One-off Security Tooling Engineer for PR #65 (deviation from §11.1)",
+    "path": ".squad\\decisions\\inbox\\rob-mckenna-via-copilot-q21-one-off-security-tooling-engineer-for-pr-65-deviation-from-1-a821e410.md",
+    "status": "active",
+    "createdAt": "2026-12-15T02:14:15.251Z",
+    "updatedAt": "2026-12-15T02:14:15.251Z"
   }
 ]
