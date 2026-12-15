@@ -4,7 +4,7 @@ The lab toolchain in one container: Node.js, Java 21 with Maven, Terraform, TFLi
 Developer CLI (`azd`) and Azure Functions Core Tools. Versions are pinned in [`toolchain.env`](toolchain.env); the
 reasons and the dates they were checked are in [`docs/versions.md`](../docs/versions.md).
 
-Nothing in the build signs in to Azure or needs a secret.
+Nothing in the build signs in to Azure or needs a credential. The only secret-mounted input is the optional bundle of public corporate CA certificates (see "Corporate CA certificate").
 
 ## Use it
 
@@ -81,13 +81,14 @@ Rules for feeds:
 ## Feeds that require sign-in
 
 Authenticated build-time feeds are not supported in v1. Build arguments are visible in `docker history`, and a
-`devcontainer.json` build has no BuildKit secret mount, so credentials must never be passed as build arguments or
+`devcontainer.json` build passes no BuildKit secret, so credentials must never be passed as build arguments or
 put in a feed URL. Two supported routes:
 
 - **Anonymous proxy feed for the build.** Point the `LAB_*` variables at a proxy that needs no sign-in from the build
   machine (for example one restricted by network), and keep credentials for run time as described above.
-- **Prebuild the image in your own pipeline.** This `Dockerfile` and `install-toolchain.sh` do not read any secret
-  (`--secret` on the build command alone authenticates nothing). A fork has to adapt both to read the credential
+- **Prebuild the image in your own pipeline.** This `Dockerfile` and `install-toolchain.sh` read no credential
+  (the only secret they mount is the public CA bundle, `extra_ca_bundle`; `--secret` on the build command alone
+  authenticates nothing). A fork has to adapt both to read the credential
   with `RUN --mount=type=secret,id=…` in the install step and use it only for that command, or use a separately
   maintained prebuilt-image pipeline that already does this. Publish the result to your own registry, and in your fork
   replace the `build` section of `devcontainer.json` with an `image` reference to it. `LAB_BASE_IMAGE_REPOSITORY`
@@ -96,32 +97,71 @@ put in a feed URL. Two supported routes:
 ## Corporate CA certificate
 
 A TLS-inspecting proxy or a private feed can use a certificate the base image does not trust, and the build then
-fails with a certificate error. To add your organization's CA at build time:
+fails with a certificate error. The certificates are opt-in and reach the build in two steps, so that the raw files
+in `.devcontainer/extra-ca/` are **never part of the build context or a builder's cache** (not even a rejected file,
+such as a private key named `.crt`):
 
 1. Copy the public certificate (PEM) to `.devcontainer/extra-ca/`, with a name ending in `.crt`. Use **one
    certificate per `.crt` file**: a file with a chain or bundle is rejected, because the JDK trust store import takes
    only the first certificate of a file. Put each certificate of a chain in its own file.
-2. Rebuild with no cache (this step needs BuildKit, which Docker Desktop and Docker Engine 23 and later use by default).
+2. Validate them on your machine, outside the builder. This needs bash and openssl (Git for Windows includes both;
+   use Git Bash, or WSL on Windows) and writes one bundle of re-encoded public certificates to a private temporary
+   folder outside the repository, printing its path:
 
-The build adds the certificate to the system trust store before any download, to the JDK trust store (so Maven
-works), and sets npm's `cafile` and pip's `cert` to the system store. In the running container,
-`NODE_EXTRA_CA_CERTS` and `REQUESTS_CA_BUNDLE` (used by Node.js and the Azure CLI) point at the combined system bundle
-`/etc/ssl/certs/ca-certificates.crt`. That is harmless without extra certificates, because the bundle then holds only
-the base image's roots.
+   ```bash
+   bundle="$(bash .devcontainer/prepare-extra-ca.sh)"
+   ```
 
-How the folder is kept out of the image and the repository:
+3. Build the image with the bundle as a BuildKit secret (Docker Desktop and Docker Engine 23 and later use BuildKit by
+   default), and delete the bundle afterwards. Pass the same `--build-arg LAB_…` values you would otherwise map from
+   the `LAB_*` variables (`BASE_IMAGE_REPOSITORY`, `NPM_REGISTRY_URL` and so on, see `devcontainer.json`):
 
-- **Never copied into an image layer.** The `Dockerfile` bind-mounts `extra-ca/` read-only for the one build step that
-  installs the certificates. Only regular, top-level `*.crt` files are accepted (no symbolic links, nested folders,
-  dotfiles, `.pem` or `.key` files), each is parsed as an X.509 certificate with `openssl`, a file that contains a
-  private key fails the build, and only `openssl`'s re-encoded copy of the public certificate is written to the
-  trust stores. `.devcontainer/.dockerignore` also keeps everything except `*.crt` and the README out of the build
-  context.
+   ```bash
+   docker build --no-cache --secret id=extra_ca_bundle,src="$bundle" -t lab-devcontainer:extra-ca .devcontainer
+   rm -f "$bundle"
+   ```
+
+   In PowerShell: `$bundle = bash .devcontainer/prepare-extra-ca.sh`, then `docker build --no-cache --secret
+   "id=extra_ca_bundle,src=$bundle" -t lab-devcontainer:extra-ca .devcontainer`, then `Remove-Item $bundle`.
+
+4. Run the dev container from that image instead of building it: save a file such as `.devcontainer/devcontainer.local.json`
+   (gitignored, never commit it) with the same `remoteUser`, `containerEnv` and `remoteEnv` as
+   `devcontainer.json` and `"image": "lab-devcontainer:extra-ca"` in place of the `build` section, and open it with
+   `npx @devcontainers/cli@0.92.0 up --workspace-folder . --config .devcontainer/devcontainer.local.json`.
+
+With no certificates, none of this applies: the default `devcontainer.json` build needs no setup, no secret and no
+host command, on any host OS.
+
+Why the secret is not wired into `devcontainer.json`: the spec's `build.options` could pass
+`--secret id=extra_ca_bundle,src=…`, but docker fails the build when the `src` file does not exist, so every user
+without a corporate CA would have to create a placeholder file first. A host-side `initializeCommand` would have to
+create the bundle on Windows, macOS and Linux alike (it runs through `cmd` on Windows, `sh` elsewhere, and bash plus
+openssl are not guaranteed on Windows outside Git Bash and WSL), and a failing one would block the default build. The
+two-step flow trades a little convenience for a default that always works. Passing the secret through
+`build.options` from VS Code or the devcontainer CLI is untested here.
+
+What the build does with the secret: the `RUN` step that mounts it (`required=false`, so the build also works without
+it) validates it again (regular file, only PEM certificate blocks, no private key, each parsed with `openssl`) and
+writes only `openssl`'s re-encoded copy of each certificate to the system trust store, which it adds before any
+download, and to the JDK trust store (so Maven works); it sets npm's `cafile` and pip's `cert` to the system store.
+In the running container, `NODE_EXTRA_CA_CERTS` and `REQUESTS_CA_BUNDLE` (used by Node.js and the Azure CLI) point at
+the combined system bundle `/etc/ssl/certs/ca-certificates.crt`. That is harmless without extra certificates, because
+the bundle then holds only the base image's roots.
+
+Things to know:
+
+- **A secret does not change the cache key.** BuildKit reuses the cached `RUN` layer when only the secret changed, or
+  when it is passed after an image was built without it (and the reverse). Always build with `--no-cache` (or
+  **Dev Containers: Rebuild Container Without Cache**) when you add, change or remove certificates.
+- **The installed certificates are public** and end up in the image's trust stores by design. The bundle itself is not
+  stored in any layer or in the build context. The temporary bundle only holds public certificates, but delete it
+  anyway.
 - **Never committed.** `.gitignore` ignores everything in `.devcontainer/extra-ca/` except its `README.md`, because a
   trusted CA is trusted by every tool in the container. `check-extra-ca-untracked.sh` fails when git tracks any other
   file there (a forced add); `test-guards.sh` runs it, and CI can call it directly.
 
-Nothing secret is needed or supported at build time. With no `.crt` file in the folder, the build does nothing extra.
+No credential is needed or supported at build time: the bundle holds public certificates and is passed as a secret
+only to keep it out of the build context and cache. With no certificates, the build does nothing extra.
 
 ## How it is put together
 
@@ -131,10 +171,11 @@ Nothing secret is needed or supported at build time. With no `.crt` file in the 
 | `Dockerfile` | Digest-pinned Microsoft base image; one install step per tool |
 | `install-toolchain.sh` | Downloads from the feed, checks the checksum, installs |
 | `feed-guards.sh` | The feed URL rules (HTTPS everywhere except apt, no credentials) |
-| `extra-ca/` | Optional corporate CA certificates (`*.crt`, public certificates only, local and untracked) |
-| `extra-ca-guards.sh` | Validates and re-encodes the extra CA input |
+| `extra-ca/` | Optional corporate CA certificates (`*.crt`, public certificates only, local, untracked, never in the build context) |
+| `prepare-extra-ca.sh` | Host-side step: validates `extra-ca/` and writes one canonical bundle outside the repository, for the `extra_ca_bundle` build secret |
+| `extra-ca-guards.sh` | Validates and re-encodes the extra CA input (host) and the bundle (build) |
 | `check-extra-ca-untracked.sh` | Fails when git tracks anything in `extra-ca/` except its README |
-| `.dockerignore` | Sends only the build inputs, and `extra-ca/*.crt`, to the builder |
+| `.dockerignore` | Sends only the build inputs to the builder; `extra-ca/` is excluded |
 | `toolchain.env` | Exact versions and checksums |
 | `checkov-requirements.in`, `checkov-requirements.txt` | Checkov and all its dependencies, pinned with hashes |
 | `verify-toolchain.sh` | Prints and checks the installed versions (exact match) |

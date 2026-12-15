@@ -1,9 +1,15 @@
 #!/usr/bin/env bash
-# Rules for the optional corporate CA input, shared by install-toolchain.sh (build) and test-guards.sh (checks).
-# Source it; it runs nothing.
+# Rules for the optional corporate CA input. Two stages use them:
+#   - on the host, before the build: prepare-extra-ca.sh calls canonicalize_extra_ca on .devcontainer/extra-ca/ and
+#     writes the canonical public certificates as one bundle outside the repository;
+#   - in the build: install-toolchain.sh calls canonicalize_extra_ca_bundle on the BuildKit secret that carries that
+#     bundle, so it never trusts the host step.
+# test-guards.sh exercises both. Source this file; it runs nothing.
 
 # Largest .crt file accepted, in bytes. A certificate is a few KiB.
 EXTRA_CA_MAX_BYTES=65536
+# Largest bundle accepted, in bytes.
+EXTRA_CA_BUNDLE_MAX_BYTES=1048576
 
 _extra_ca_reject() { # <destination dir> <message>
   echo "ERROR: $2" >&2
@@ -58,6 +64,70 @@ canonicalize_extra_ca() {
       _extra_ca_reject "$dest" "extra-ca/$name could not be re-encoded as a certificate." || return 1
     fi
   done < <(find "$src" -mindepth 1 -maxdepth 1 -print0 | LC_ALL=C sort -z)
+  # shellcheck disable=SC2034 # read by the scripts that source this file
+  EXTRA_CA_COUNT="$count"
+}
+
+# canonicalize_extra_ca_bundle <bundle file> <destination dir>
+#
+# Defensive re-validation of the bundle that prepare-extra-ca.sh wrote. The bundle must be a regular, non-empty file
+# that holds nothing but PEM CERTIFICATE blocks (blank lines allowed). Each block is parsed and re-encoded by openssl
+# and written to the destination as lab-extra-N.crt; nothing else from the bundle is copied, and nothing is written
+# on failure. Sets EXTRA_CA_COUNT. A missing bundle counts as no certificates (the optional secret was not passed).
+# Returns 1 with the reason on stderr when the bundle is bad.
+canonicalize_extra_ca_bundle() {
+  local bundle="$1" dest="$2" line size block="" state=outside count=0
+  EXTRA_CA_COUNT=0
+  if [ ! -e "$bundle" ] && [ ! -L "$bundle" ]; then
+    return 0
+  fi
+  if [ -L "$bundle" ] || [ ! -f "$bundle" ]; then
+    _extra_ca_reject "$dest" "The extra CA bundle is not a regular file." || return 1
+  fi
+  size="$(wc -c <"$bundle")"
+  if [ "$size" -eq 0 ]; then
+    _extra_ca_reject "$dest" "The extra CA bundle is empty. Do not pass the secret when there is no certificate." || return 1
+  fi
+  if [ "$size" -gt "$EXTRA_CA_BUNDLE_MAX_BYTES" ]; then
+    _extra_ca_reject "$dest" "The extra CA bundle is larger than $EXTRA_CA_BUNDLE_MAX_BYTES bytes." || return 1
+  fi
+  if grep -aq 'PRIVATE KEY' "$bundle"; then
+    _extra_ca_reject "$dest" "The extra CA bundle contains a private key. Only public certificates are accepted." || return 1
+  fi
+  command -v openssl >/dev/null || _extra_ca_reject "$dest" "openssl is missing, so the extra CA bundle cannot be validated." || return 1
+  mkdir -p "$dest"
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%$'\r'}"
+    if [ "$state" = outside ]; then
+      [ -z "$line" ] && continue
+      if [ "$line" != '-----BEGIN CERTIFICATE-----' ]; then
+        _extra_ca_reject "$dest" "The extra CA bundle must hold only PEM certificates; found other content." || return 1
+      fi
+      state=inside
+      block="$line"$'\n'
+    elif [ "$line" = '-----END CERTIFICATE-----' ]; then
+      count=$((count + 1))
+      block+="$line"$'\n'
+      if ! printf '%s' "$block" | openssl x509 -inform PEM -outform PEM -out "$dest/lab-extra-$count.crt" 2>/dev/null; then
+        _extra_ca_reject "$dest" "Certificate $count of the extra CA bundle is not a valid X.509 certificate." || return 1
+      fi
+      state=outside
+    elif [[ "$line" =~ ^[A-Za-z0-9+/=]+$ ]]; then
+      block+="$line"$'\n'
+    else
+      _extra_ca_reject "$dest" "The extra CA bundle has a malformed certificate block." || return 1
+    fi
+  done <"$bundle"
+  if [ "$state" != outside ]; then
+    _extra_ca_reject "$dest" "The extra CA bundle ends inside a certificate block." || return 1
+  fi
+  if [ "$count" -eq 0 ]; then
+    _extra_ca_reject "$dest" "The extra CA bundle holds no certificate." || return 1
+  fi
+  # A NUL byte is dropped by read, so compare sizes to be sure the text that was checked is the whole file.
+  if [ "$(LC_ALL=C tr -d '\0' <"$bundle" | wc -c)" != "$size" ]; then
+    _extra_ca_reject "$dest" "The extra CA bundle contains binary data." || return 1
+  fi
   # shellcheck disable=SC2034 # read by the scripts that source this file
   EXTRA_CA_COUNT="$count"
 }

@@ -45,6 +45,8 @@ crash.*.log
 # Local corporate CA certificates for the dev container; only the README is tracked
 .devcontainer/extra-ca/*
 !.devcontainer/extra-ca/README.md
+# Local dev container config that runs an image built with the corporate CA bundle (see .devcontainer/README.md)
+.devcontainer/devcontainer.local.json
 # Azure Functions local settings
 local.settings.json
 # Environment files

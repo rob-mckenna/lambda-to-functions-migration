@@ -20,9 +20,11 @@ ARG PIP_INDEX_URL
 
 COPY toolchain.env install-toolchain.sh feed-guards.sh extra-ca-guards.sh checkov-requirements.txt /opt/devcontainer-toolchain/
 
-# extra-ca/ is never copied into the image. It is mounted read-only for this one step, which validates every file
-# and installs only openssl's re-encoding of each public certificate (see extra-ca-guards.sh). Needs BuildKit.
-RUN --mount=type=bind,source=extra-ca,target=/mnt/extra-ca,readonly \
+# The corporate CA (optional) arrives only as the BuildKit secret extra_ca_bundle: one bundle of public certificates
+# that prepare-extra-ca.sh validated on the host. extra-ca/ is not in the build context (.dockerignore), the secret
+# is mounted for this one step and never written to a layer, and the step validates it again and installs only
+# openssl's re-encoding of each certificate. Without the secret this step does nothing. Needs BuildKit.
+RUN --mount=type=secret,id=extra_ca_bundle,required=false \
     bash /opt/devcontainer-toolchain/install-toolchain.sh ca-certs
 RUN bash /opt/devcontainer-toolchain/install-toolchain.sh apt-base
 RUN bash /opt/devcontainer-toolchain/install-toolchain.sh azure-cli
@@ -34,7 +36,7 @@ RUN bash /opt/devcontainer-toolchain/install-toolchain.sh tflint
 RUN bash /opt/devcontainer-toolchain/install-toolchain.sh azd
 RUN bash /opt/devcontainer-toolchain/install-toolchain.sh func
 RUN bash /opt/devcontainer-toolchain/install-toolchain.sh checkov \
-    && rm -rf /opt/devcontainer-toolchain /mnt/extra-ca
+    && rm -rf /opt/devcontainer-toolchain
 
 ENV JAVA_HOME=/usr/lib/jvm/msopenjdk-21
 

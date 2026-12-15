@@ -70,13 +70,14 @@ apt_install() {
   rm -rf /var/lib/apt/lists/*
 }
 
-# Optional: trust the corporate CA certificates from .devcontainer/extra-ca/ (public certificates, PEM) for the
-# build and the container. The Dockerfile bind-mounts that folder read-only at /mnt/extra-ca for this step only.
-# Validation and re-encoding are in extra-ca-guards.sh; only the re-encoded certificates reach the trust stores.
-# Does nothing when the folder holds no .crt file.
+# Optional: trust the corporate CA certificates for the build and the container. They arrive as the BuildKit secret
+# extra_ca_bundle (mounted at /run/secrets/extra_ca_bundle): one bundle of public certificates that
+# prepare-extra-ca.sh made on the host from .devcontainer/extra-ca/. The bundle is validated again here and only
+# openssl's re-encoded certificates reach the trust stores (extra-ca-guards.sh). Does nothing when the secret is
+# not passed.
 install_ca_certs() {
   local staged="$work/extra-ca"
-  canonicalize_extra_ca /mnt/extra-ca "$staged" || exit 1
+  canonicalize_extra_ca_bundle /run/secrets/extra_ca_bundle "$staged" || exit 1
   if [ "$EXTRA_CA_COUNT" -eq 0 ]; then
     return 0
   fi

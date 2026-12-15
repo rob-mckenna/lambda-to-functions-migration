@@ -7,8 +7,7 @@
 !extra-ca-guards.sh
 !checkov-requirements.txt
 
-# extra-ca/: only *.crt files (validated again by the build) and the README, which keeps the bind source present.
-!extra-ca
-extra-ca/*
-!extra-ca/*.crt
-!extra-ca/README.md
+# extra-ca/ is deliberately not re-included: its raw files must never be a build context or cache input. The optional
+# corporate CA reaches the build only as a BuildKit secret made by prepare-extra-ca.sh.
+extra-ca
+extra-ca/**
