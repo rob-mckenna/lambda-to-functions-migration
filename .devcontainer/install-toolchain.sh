@@ -2,47 +2,41 @@
 # Installs one tool of the lab toolchain at the pinned version, from a configurable feed, and verifies it.
 # Used by the Dockerfile; run as root during the image build. See .devcontainer/README.md.
 #
-#   install-toolchain.sh apt-base | azure-cli | node | jdk | maven | terraform | tflint | azd | func | checkov
+#   install-toolchain.sh ca-certs | apt-base | azure-cli | node | jdk | maven | terraform | tflint | azd | func | checkov
 #
 # Feed overrides arrive as environment variables (the Dockerfile ARGs of the same name). Each one is a base
-# URL without credentials. Unset or empty means the public default.
+# URL without credentials, validated by feed-guards.sh. Unset or empty means the public default.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=toolchain.env
 . "$here/toolchain.env"
-
-arch="$(dpkg --print-architecture)"
-case "$arch" in
-  amd64 | arm64) ;;
-  *)
-    echo "Unsupported architecture: $arch (supported: amd64, arm64)" >&2
-    exit 1
-    ;;
-esac
-
-work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
+# shellcheck source=feed-guards.sh
+. "$here/feed-guards.sh"
 
 fail() {
   echo "ERROR: $*" >&2
   exit 1
 }
 
-# Feed URLs end up in image metadata (build args show in `docker history`) and in shell commands, so accept
-# only plain http(s) URLs with no user info, query strings or shell and XML metacharacters.
-check_feed_url() {
-  local name="$1" value="${!1:-}"
-  [ -z "$value" ] && return 0
-  if ! [[ "$value" =~ ^https?://[A-Za-z0-9._~:/%+-]+$ ]]; then
-    fail "$name must be a plain http(s) URL without credentials, query string or special characters. Pass credentials through the environment at run time, never in a feed URL."
-  fi
-}
+check_all_feed_urls || exit 1
 
-for feed in APT_MIRROR_URL NODE_DIST_URL JDK_DOWNLOAD_URL MAVEN_MIRROR_URL HASHICORP_RELEASES_URL \
-  GITHUB_URL MS_PACKAGES_URL NPM_REGISTRY_URL PIP_INDEX_URL; do
-  check_feed_url "$feed"
-done
+arch="$(dpkg --print-architecture)"
+case "$arch" in
+  amd64 | arm64) ;;
+  *) fail "Unsupported architecture: $arch (supported: amd64, arm64)" ;;
+esac
+
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+
+# Extra CA certificates (public certificates only) added with install_ca_certs.
+extra_ca_dir=/usr/local/share/ca-certificates/lab-extra
+ca_bundle=/etc/ssl/certs/ca-certificates.crt
+
+has_extra_ca() {
+  compgen -G "$extra_ca_dir/*.crt" >/dev/null
+}
 
 # Downloads use HTTPS only, including after redirects.
 download() {
@@ -72,6 +66,28 @@ apt_install() {
   DEBIAN_FRONTEND=noninteractive apt-get update
   DEBIAN_FRONTEND=noninteractive apt-get install --yes --no-install-recommends "$@"
   rm -rf /var/lib/apt/lists/*
+}
+
+# Optional: trust the corporate CA certificates in .devcontainer/extra-ca/*.crt (public certificates, PEM) for
+# the build and the container. Does nothing when the directory holds no .crt file.
+install_ca_certs() {
+  local src="$here/extra-ca" cert count=0
+  for cert in "$src"/*.crt; do
+    [ -e "$cert" ] || continue
+    grep -q 'BEGIN CERTIFICATE' "$cert" || fail "$(basename "$cert") is not a PEM certificate."
+    if grep -q 'PRIVATE KEY' "$cert"; then
+      fail "$(basename "$cert") contains a private key. Only public certificates belong in extra-ca."
+    fi
+    count=$((count + 1))
+  done
+  if [ "$count" -eq 0 ]; then
+    return 0
+  fi
+  command -v update-ca-certificates >/dev/null || fail "update-ca-certificates is missing from the base image, so extra-ca certificates cannot be installed."
+  mkdir -p "$extra_ca_dir"
+  cp "$src"/*.crt "$extra_ca_dir/"
+  update-ca-certificates
+  echo "Installed $count extra CA certificate(s)."
 }
 
 install_apt_base() {
@@ -117,9 +133,12 @@ install_node() {
   verify_sha256 "$work/$file" "$(pin NODE_SHA256)"
   tar --extract --xz --file "$work/$file" --directory /usr/local --strip-components=1 --no-same-owner \
     --exclude='*/CHANGELOG.md' --exclude='*/LICENSE' --exclude='*/README.md'
+  mkdir -p /usr/local/etc
   if [ -n "${NPM_REGISTRY_URL:-}" ]; then
-    mkdir -p /usr/local/etc
-    printf 'registry=%s/\n' "$(strip_slash "$NPM_REGISTRY_URL")" >/usr/local/etc/npmrc
+    printf 'registry=%s/\n' "$(strip_slash "$NPM_REGISTRY_URL")" >>/usr/local/etc/npmrc
+  fi
+  if has_extra_ca; then
+    printf 'cafile=%s\n' "$ca_bundle" >>/usr/local/etc/npmrc
   fi
 }
 
@@ -137,6 +156,14 @@ install_jdk() {
   for tool in "$dest"/bin/*; do
     ln -sf "$tool" "/usr/local/bin/$(basename "$tool")"
   done
+  if has_extra_ca; then
+    local cert i=0
+    for cert in "$extra_ca_dir"/*.crt; do
+      i=$((i + 1))
+      # "changeit" is the JDK's documented default password for its public trust store, not a secret.
+      "$dest/bin/keytool" -importcert -noprompt -cacerts -storepass changeit -alias "lab-extra-$i" -file "$cert"
+    done
+  fi
 }
 
 install_maven() {
@@ -214,6 +241,10 @@ install_func() {
 
 install_checkov() {
   python3 -m venv /opt/checkov
+  # pip ships its own CA bundle, so point it at the system store when extra CA certificates were installed.
+  if has_extra_ca; then
+    export PIP_CERT="$ca_bundle"
+  fi
   # Every dependency is pinned with hashes, and only prebuilt wheels are accepted, so nothing runs at install time.
   /opt/checkov/bin/pip install --no-cache-dir --require-hashes --only-binary=:all: --no-deps \
     --index-url "${PIP_INDEX_URL:-https://pypi.org/simple}" -r "$here/checkov-requirements.txt"
@@ -221,9 +252,16 @@ install_checkov() {
   if [ -n "${PIP_INDEX_URL:-}" ]; then
     printf '[global]\nindex-url = %s\n' "$PIP_INDEX_URL" >/etc/pip.conf
   fi
+  if has_extra_ca; then
+    if [ ! -f /etc/pip.conf ]; then
+      echo '[global]' >/etc/pip.conf
+    fi
+    printf 'cert = %s\n' "$ca_bundle" >>/etc/pip.conf
+  fi
 }
 
 case "${1:-}" in
+  ca-certs) install_ca_certs ;;
   apt-base) install_apt_base ;;
   azure-cli) install_azure_cli ;;
   node) install_node ;;
@@ -234,5 +272,5 @@ case "${1:-}" in
   azd) install_azd ;;
   func) install_func ;;
   checkov) install_checkov ;;
-  *) fail "Usage: install-toolchain.sh apt-base|azure-cli|node|jdk|maven|terraform|tflint|azd|func|checkov" ;;
+  *) fail "Usage: install-toolchain.sh ca-certs|apt-base|azure-cli|node|jdk|maven|terraform|tflint|azd|func|checkov" ;;
 esac

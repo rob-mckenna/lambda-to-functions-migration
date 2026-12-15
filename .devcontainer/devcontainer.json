@@ -4,7 +4,7 @@
     "dockerfile": "Dockerfile",
     "context": ".",
     "args": {
-      "BASE_IMAGE": "${localEnv:LAB_BASE_IMAGE}",
+      "BASE_IMAGE_REPOSITORY": "${localEnv:LAB_BASE_IMAGE_REPOSITORY}",
       "APT_MIRROR_URL": "${localEnv:LAB_APT_MIRROR_URL}",
       "NODE_DIST_URL": "${localEnv:LAB_NODE_DIST_URL}",
       "NPM_REGISTRY_URL": "${localEnv:LAB_NPM_REGISTRY_URL}",
@@ -22,6 +22,9 @@
   },
   "remoteEnv": {
     "NPM_TOKEN": "${localEnv:NPM_TOKEN}",
+    "NPM_FEED_USER": "${localEnv:NPM_FEED_USER}",
+    "NPM_FEED_PASSWORD_BASE64": "${localEnv:NPM_FEED_PASSWORD_BASE64}",
+    "NPM_CAFILE": "${localEnv:NPM_CAFILE}",
     "MAVEN_FEED_USER": "${localEnv:MAVEN_FEED_USER}",
     "MAVEN_FEED_TOKEN": "${localEnv:MAVEN_FEED_TOKEN}"
   }

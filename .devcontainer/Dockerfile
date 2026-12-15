@@ -1,6 +1,8 @@
-ARG BASE_IMAGE
-# Microsoft base image pinned by digest (multi-arch index, amd64 and arm64). Override with BASE_IMAGE to use a mirror of it.
-FROM ${BASE_IMAGE:-mcr.microsoft.com/devcontainers/base:ubuntu-24.04@sha256:d94c97dd9cacf183d0a6fd12a8e87b526e9e928307674ae9c94139139c0c6eae}
+ARG BASE_IMAGE_REPOSITORY
+# Microsoft base image pinned by digest (multi-arch index, amd64 and arm64). The digest is committed here and is
+# always appended: BASE_IMAGE_REPOSITORY only redirects the repository to a mirror that serves the same digest
+# (no tag, no digest in the value), so a mutable tag can never select the image.
+FROM ${BASE_IMAGE_REPOSITORY:-mcr.microsoft.com/devcontainers/base}:ubuntu-24.04@sha256:d94c97dd9cacf183d0a6fd12a8e87b526e9e928307674ae9c94139139c0c6eae
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 USER root
@@ -16,8 +18,10 @@ ARG GITHUB_URL
 ARG MS_PACKAGES_URL
 ARG PIP_INDEX_URL
 
-COPY toolchain.env install-toolchain.sh checkov-requirements.txt /opt/devcontainer-toolchain/
+COPY toolchain.env install-toolchain.sh feed-guards.sh checkov-requirements.txt /opt/devcontainer-toolchain/
+COPY extra-ca/ /opt/devcontainer-toolchain/extra-ca/
 
+RUN bash /opt/devcontainer-toolchain/install-toolchain.sh ca-certs
 RUN bash /opt/devcontainer-toolchain/install-toolchain.sh apt-base
 RUN bash /opt/devcontainer-toolchain/install-toolchain.sh azure-cli
 RUN bash /opt/devcontainer-toolchain/install-toolchain.sh node
