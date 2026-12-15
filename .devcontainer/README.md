@@ -77,6 +77,19 @@ Rules for feeds:
   `.npmrc.example` works. They are never written into the image. `NPM_CAFILE` is a path that must exist inside the
   container (for example a certificate you copy to your home folder there), not a path on your machine.
 
+## Feeds that require sign-in
+
+Authenticated build-time feeds are not supported in v1. Build arguments are visible in `docker history`, and a
+`devcontainer.json` build has no BuildKit secret mount, so credentials must never be passed as build arguments or
+put in a feed URL. Two supported routes:
+
+- **Anonymous proxy feed for the build.** Point the `LAB_*` variables at a proxy that needs no sign-in from the build
+  machine (for example one restricted by network), and keep credentials for run time as described above.
+- **Prebuild the image in your own pipeline.** Build this `Dockerfile` with BuildKit secrets (`docker buildx build
+  --secret id=…`), publish the result to your own registry, and in your fork replace the `build` section of
+  `devcontainer.json` with an `image` reference to it. `LAB_BASE_IMAGE_REPOSITORY` does not apply to a prebuilt image:
+  it only redirects the base image to a mirror of the same digest.
+
 ## Corporate CA certificate
 
 A TLS-inspecting proxy or a private feed can use a certificate the base image does not trust, and the build then
