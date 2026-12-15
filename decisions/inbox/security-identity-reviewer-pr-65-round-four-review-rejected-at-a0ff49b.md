@@ -1,0 +1,5 @@
+### 2026-12-15T03-07-46: PR #65 round-four review rejected at a0ff49b
+**By:** security-identity-reviewer
+**What:** PR #65 round-four review rejected at a0ff49b
+**References:** PR #65, Issue #8, Issue #14, Q21, SQUAD_BOOTSTRAP.md guardrail 1
+**Why:** REQUEST CHANGES on PR #65 at a0ff49b. Round-3 internal-host handling is resolved; combining-mark IDNs in the tested scripts are detected; H1-H3 show no reproducible regression. Two real Guardrail 1 bypasses remain: the email candidate regex excludes valid IDNA CONTEXTO punctuation before domainToASCII validation, and U+001E in a commit message truncates parsing because it is used as the git-log record separator. Documented homoglyph, word-glued cross-line, and syntax-like host trade-offs remain accepted Low residual risks and are not independently blocking. Lead / Migration Architect should own the next revision; the four prior authors are locked out. Comment: https://github.com/rob-mckenna/lambda-to-functions-migration/pull/65#issuecomment-7721921138
