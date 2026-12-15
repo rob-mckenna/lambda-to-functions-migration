@@ -268,5 +268,15 @@
     "status": "active",
     "createdAt": "2026-12-15T03:35:17.646Z",
     "updatedAt": "2026-12-15T03:35:17.646Z"
+  },
+  {
+    "id": "2a3bcc99-9d4c-4d20-9361-b38a1f7c9511",
+    "class": "DECISION",
+    "loadGuidance": "ALWAYS",
+    "title": "Q27–Q29: dev container extensions, LAB_* build args, authenticated feeds",
+    "path": ".squad\\decisions\\inbox\\rob-mckenna-via-copilot-q27-q29-dev-container-extensions-lab-build-args-authenticated-fe-2a3bcc99.md",
+    "status": "active",
+    "createdAt": "2026-12-15T06:18:07.087Z",
+    "updatedAt": "2026-12-15T06:18:07.087Z"
   }
 ]
