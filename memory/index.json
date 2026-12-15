@@ -318,5 +318,15 @@
     "status": "active",
     "createdAt": "2026-12-15T16:41:55.407Z",
     "updatedAt": "2026-12-15T16:41:55.407Z"
+  },
+  {
+    "id": "c30669c1-2827-4b60-bd5e-b5347b5ebf04",
+    "class": "DECISION",
+    "loadGuidance": "ALWAYS",
+    "title": "#68 merged; Q36 Terraform MCP stripped from participant edition",
+    "path": ".squad\\decisions\\inbox\\rob-mckenna-via-copilot-68-merged-q36-terraform-mcp-stripped-from-participant-edition-c30669c1.md",
+    "status": "active",
+    "createdAt": "2026-12-15T19:39:01.259Z",
+    "updatedAt": "2026-12-15T19:39:01.259Z"
   }
 ]
