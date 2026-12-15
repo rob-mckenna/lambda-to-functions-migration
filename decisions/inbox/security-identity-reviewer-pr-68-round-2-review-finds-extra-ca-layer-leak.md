@@ -1,0 +1,5 @@
+### 2026-12-15T07-05-21: PR #68 round-2 review finds extra-CA layer leak
+**By:** security-identity-reviewer
+**What:** PR #68 round-2 review finds extra-CA layer leak
+**References:** PR #68, issue #15, decision Q25, decision Q29, head b09d2b0, SQUAD_BOOTSTRAP.md guardrails 1, 12, 15
+**Why:** At head b09d2b032c1c0a1851d01d5f7ee5be0e94a1171e, S1 and S2 are fixed and host test-guards.sh passes. Round-2 verdict is REQUEST CHANGES because the new extra-ca feature copies the whole directory into an immutable Docker layer before validation. Non-.crt secrets such as private.key are never inspected, the build succeeds, and later deletion cannot remove them from earlier layers; a .crt containing a key fails only after its COPY layer/cache exists. Also, organization trust roots are not gitignored or guarded against tracking, creating customer-specific trust injection risk. The README's BuildKit-secret prebuild route is not directly actionable because the Dockerfile consumes no secret mounts. Functions Migration Engineer and Platform Engineer are locked out; recommend the Lead revise.
