@@ -298,5 +298,15 @@
     "status": "active",
     "createdAt": "2026-12-15T07:49:45.464Z",
     "updatedAt": "2026-12-15T07:49:45.464Z"
+  },
+  {
+    "id": "ebe55290-c8ef-4498-9ae9-995fe63d9828",
+    "class": "DECISION",
+    "loadGuidance": "ALWAYS",
+    "title": "#65 merged; perf budget tracked as P2 (#70)",
+    "path": ".squad\\decisions\\inbox\\rob-mckenna-via-copilot-65-merged-perf-budget-tracked-as-p2-70-ebe55290.md",
+    "status": "active",
+    "createdAt": "2026-12-15T11:35:44.702Z",
+    "updatedAt": "2026-12-15T11:35:44.702Z"
   }
 ]
