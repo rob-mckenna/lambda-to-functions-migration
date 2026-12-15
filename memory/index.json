@@ -338,5 +338,15 @@
     "status": "active",
     "createdAt": "2026-12-15T21:06:47.131Z",
     "updatedAt": "2026-12-15T21:06:47.131Z"
+  },
+  {
+    "id": "0de7995f-deb9-4f8b-a378-cc4b476893fd",
+    "class": "DECISION",
+    "loadGuidance": "ALWAYS",
+    "title": "#73 Fix all, Q40, Q41",
+    "path": ".squad\\decisions\\inbox\\rob-mckenna-via-copilot-73-fix-all-q40-q41-0de7995f.md",
+    "status": "active",
+    "createdAt": "2026-12-15T22:04:42.801Z",
+    "updatedAt": "2026-12-15T22:04:42.801Z"
   }
 ]
