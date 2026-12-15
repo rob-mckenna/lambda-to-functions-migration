@@ -1,0 +1,14 @@
+# The build context is this folder. Send only what the Dockerfile uses, so nothing else (keys, secrets, local
+# notes) can reach the builder or a build step.
+*
+!toolchain.env
+!install-toolchain.sh
+!feed-guards.sh
+!extra-ca-guards.sh
+!checkov-requirements.txt
+
+# extra-ca/: only *.crt files (validated again by the build) and the README, which keeps the bind source present.
+!extra-ca
+extra-ca/*
+!extra-ca/*.crt
+!extra-ca/README.md

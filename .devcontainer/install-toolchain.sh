@@ -13,6 +13,8 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$here/toolchain.env"
 # shellcheck source=feed-guards.sh
 . "$here/feed-guards.sh"
+# shellcheck source=extra-ca-guards.sh
+. "$here/extra-ca-guards.sh"
 
 fail() {
   echo "ERROR: $*" >&2
@@ -68,26 +70,21 @@ apt_install() {
   rm -rf /var/lib/apt/lists/*
 }
 
-# Optional: trust the corporate CA certificates in .devcontainer/extra-ca/*.crt (public certificates, PEM) for
-# the build and the container. Does nothing when the directory holds no .crt file.
+# Optional: trust the corporate CA certificates from .devcontainer/extra-ca/ (public certificates, PEM) for the
+# build and the container. The Dockerfile bind-mounts that folder read-only at /mnt/extra-ca for this step only.
+# Validation and re-encoding are in extra-ca-guards.sh; only the re-encoded certificates reach the trust stores.
+# Does nothing when the folder holds no .crt file.
 install_ca_certs() {
-  local src="$here/extra-ca" cert count=0
-  for cert in "$src"/*.crt; do
-    [ -e "$cert" ] || continue
-    grep -q 'BEGIN CERTIFICATE' "$cert" || fail "$(basename "$cert") is not a PEM certificate."
-    if grep -q 'PRIVATE KEY' "$cert"; then
-      fail "$(basename "$cert") contains a private key. Only public certificates belong in extra-ca."
-    fi
-    count=$((count + 1))
-  done
-  if [ "$count" -eq 0 ]; then
+  local staged="$work/extra-ca"
+  canonicalize_extra_ca /mnt/extra-ca "$staged" || exit 1
+  if [ "$EXTRA_CA_COUNT" -eq 0 ]; then
     return 0
   fi
   command -v update-ca-certificates >/dev/null || fail "update-ca-certificates is missing from the base image, so extra-ca certificates cannot be installed."
   mkdir -p "$extra_ca_dir"
-  cp "$src"/*.crt "$extra_ca_dir/"
+  cp "$staged"/lab-extra-*.crt "$extra_ca_dir/"
   update-ca-certificates
-  echo "Installed $count extra CA certificate(s)."
+  echo "Installed $EXTRA_CA_COUNT extra CA certificate(s)."
 }
 
 install_apt_base() {

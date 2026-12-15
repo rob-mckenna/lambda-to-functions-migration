@@ -42,6 +42,9 @@ crash.*.log
 *.pfx
 .aws/
 .azure/
+# Local corporate CA certificates for the dev container; only the README is tracked
+.devcontainer/extra-ca/*
+!.devcontainer/extra-ca/README.md
 # Azure Functions local settings
 local.settings.json
 # Environment files

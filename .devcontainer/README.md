@@ -20,7 +20,8 @@ checks that `terraform` and `azd` have a switch for. It was run to completion in
 network-free.
 
 `bash .devcontainer/test-guards.sh` checks the supply-chain guards described below (feed URL rules, the base image
-digest, exact version matching). It needs only bash, so it runs without building the image or having Docker.
+digest, the extra CA rules, exact version matching). It needs only bash (plus git and openssl for the extra-ca
+checks), so it runs without building the image or having Docker.
 
 Architectures: built and verified on `linux/amd64`. `linux/arm64` is expected to work, because every pinned tool
 publishes an arm64 build and its checksum is pinned, but it is unverified until CI builds it.
@@ -85,26 +86,42 @@ put in a feed URL. Two supported routes:
 
 - **Anonymous proxy feed for the build.** Point the `LAB_*` variables at a proxy that needs no sign-in from the build
   machine (for example one restricted by network), and keep credentials for run time as described above.
-- **Prebuild the image in your own pipeline.** Build this `Dockerfile` with BuildKit secrets (`docker buildx build
-  --secret id=…`), publish the result to your own registry, and in your fork replace the `build` section of
-  `devcontainer.json` with an `image` reference to it. `LAB_BASE_IMAGE_REPOSITORY` does not apply to a prebuilt image:
-  it only redirects the base image to a mirror of the same digest.
+- **Prebuild the image in your own pipeline.** This `Dockerfile` and `install-toolchain.sh` do not read any secret
+  (`--secret` on the build command alone authenticates nothing). A fork has to adapt both to read the credential
+  with `RUN --mount=type=secret,id=…` in the install step and use it only for that command, or use a separately
+  maintained prebuilt-image pipeline that already does this. Publish the result to your own registry, and in your fork
+  replace the `build` section of `devcontainer.json` with an `image` reference to it. `LAB_BASE_IMAGE_REPOSITORY`
+  does not apply to a prebuilt image: it only redirects the base image to a mirror of the same digest.
 
 ## Corporate CA certificate
 
 A TLS-inspecting proxy or a private feed can use a certificate the base image does not trust, and the build then
 fails with a certificate error. To add your organization's CA at build time:
 
-1. Copy the public certificate (PEM) to `.devcontainer/extra-ca/`, with a name ending in `.crt`.
-2. Rebuild with no cache.
+1. Copy the public certificate (PEM) to `.devcontainer/extra-ca/`, with a name ending in `.crt`. Use **one
+   certificate per `.crt` file**: a file with a chain or bundle is rejected, because the JDK trust store import takes
+   only the first certificate of a file. Put each certificate of a chain in its own file.
+2. Rebuild with no cache (this step needs BuildKit, which Docker Desktop and Docker Engine 23 and later use by default).
 
 The build adds the certificate to the system trust store before any download, to the JDK trust store (so Maven
-works), and sets npm's `cafile` and pip's `cert` to the system store. For the Azure CLI inside the container, set
-`REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt` in your shell.
+works), and sets npm's `cafile` and pip's `cert` to the system store. In the running container,
+`NODE_EXTRA_CA_CERTS` and `REQUESTS_CA_BUNDLE` (used by Node.js and the Azure CLI) point at the combined system bundle
+`/etc/ssl/certs/ca-certificates.crt`. That is harmless without extra certificates, because the bundle then holds only
+the base image's roots.
 
-Only public certificates belong there: the build rejects a file that holds a private key, and the folder is copied
-into an image layer. Nothing secret is needed or supported at build time. With no `.crt` file in the folder, the
-build does nothing extra.
+How the folder is kept out of the image and the repository:
+
+- **Never copied into an image layer.** The `Dockerfile` bind-mounts `extra-ca/` read-only for the one build step that
+  installs the certificates. Only regular, top-level `*.crt` files are accepted (no symbolic links, nested folders,
+  dotfiles, `.pem` or `.key` files), each is parsed as an X.509 certificate with `openssl`, a file that contains a
+  private key fails the build, and only `openssl`'s re-encoded copy of the public certificate is written to the
+  trust stores. `.devcontainer/.dockerignore` also keeps everything except `*.crt` and the README out of the build
+  context.
+- **Never committed.** `.gitignore` ignores everything in `.devcontainer/extra-ca/` except its `README.md`, because a
+  trusted CA is trusted by every tool in the container. `check-extra-ca-untracked.sh` fails when git tracks any other
+  file there (a forced add); `test-guards.sh` runs it, and CI can call it directly.
+
+Nothing secret is needed or supported at build time. With no `.crt` file in the folder, the build does nothing extra.
 
 ## How it is put together
 
@@ -114,11 +131,14 @@ build does nothing extra.
 | `Dockerfile` | Digest-pinned Microsoft base image; one install step per tool |
 | `install-toolchain.sh` | Downloads from the feed, checks the checksum, installs |
 | `feed-guards.sh` | The feed URL rules (HTTPS everywhere except apt, no credentials) |
-| `extra-ca/` | Optional corporate CA certificates (`*.crt`, public certificates only) |
+| `extra-ca/` | Optional corporate CA certificates (`*.crt`, public certificates only, local and untracked) |
+| `extra-ca-guards.sh` | Validates and re-encodes the extra CA input |
+| `check-extra-ca-untracked.sh` | Fails when git tracks anything in `extra-ca/` except its README |
+| `.dockerignore` | Sends only the build inputs, and `extra-ca/*.crt`, to the builder |
 | `toolchain.env` | Exact versions and checksums |
 | `checkov-requirements.in`, `checkov-requirements.txt` | Checkov and all its dependencies, pinned with hashes |
 | `verify-toolchain.sh` | Prints and checks the installed versions (exact match) |
-| `test-guards.sh` | Checks the feed rules, the base image digest and exact version matching without a build |
+| `test-guards.sh` | Checks the feed rules, the base image digest, the extra-ca rules and exact version matching without a build |
 
 Supply-chain choices:
 

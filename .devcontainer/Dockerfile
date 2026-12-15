@@ -18,10 +18,12 @@ ARG GITHUB_URL
 ARG MS_PACKAGES_URL
 ARG PIP_INDEX_URL
 
-COPY toolchain.env install-toolchain.sh feed-guards.sh checkov-requirements.txt /opt/devcontainer-toolchain/
-COPY extra-ca/ /opt/devcontainer-toolchain/extra-ca/
+COPY toolchain.env install-toolchain.sh feed-guards.sh extra-ca-guards.sh checkov-requirements.txt /opt/devcontainer-toolchain/
 
-RUN bash /opt/devcontainer-toolchain/install-toolchain.sh ca-certs
+# extra-ca/ is never copied into the image. It is mounted read-only for this one step, which validates every file
+# and installs only openssl's re-encoding of each public certificate (see extra-ca-guards.sh). Needs BuildKit.
+RUN --mount=type=bind,source=extra-ca,target=/mnt/extra-ca,readonly \
+    bash /opt/devcontainer-toolchain/install-toolchain.sh ca-certs
 RUN bash /opt/devcontainer-toolchain/install-toolchain.sh apt-base
 RUN bash /opt/devcontainer-toolchain/install-toolchain.sh azure-cli
 RUN bash /opt/devcontainer-toolchain/install-toolchain.sh node
@@ -32,7 +34,7 @@ RUN bash /opt/devcontainer-toolchain/install-toolchain.sh tflint
 RUN bash /opt/devcontainer-toolchain/install-toolchain.sh azd
 RUN bash /opt/devcontainer-toolchain/install-toolchain.sh func
 RUN bash /opt/devcontainer-toolchain/install-toolchain.sh checkov \
-    && rm -rf /opt/devcontainer-toolchain
+    && rm -rf /opt/devcontainer-toolchain /mnt/extra-ca
 
 ENV JAVA_HOME=/usr/lib/jvm/msopenjdk-21
 
