@@ -73,3 +73,4 @@
 {"timestamp":"2026-12-16T18:54:13.286Z","action":"write","id":"4e83fbc2-9148-430f-a58b-c579e23a4290","class":"DECISION","title":"Q48: split CI from the denylist scan","path":".squad\\decisions\\inbox\\rob-mckenna-via-copilot-q48-split-ci-from-the-denylist-scan-4e83fbc2.md","reason":"Content is allowed for governed local memory","actor":"Rob McKenna (via Copilot)","provider":"local"}
 {"timestamp":"2026-12-16T21:17:21.014Z","action":"write","id":"22b20c1f-efd1-460b-b2ed-779566c4f935","class":"DECISION","title":"M0 exit approved; M1 started","path":".squad\\decisions\\inbox\\rob-mckenna-via-copilot-m0-exit-approved-m1-started-22b20c1f.md","reason":"Content is allowed for governed local memory","actor":"Rob McKenna (via Copilot)","provider":"local"}
 {"timestamp":"2026-12-16T21:23:02.935Z","action":"search","reason":"Search returned 0 result(s)"}
+{"timestamp":"2026-12-16T21:23:19.370Z","action":"search","reason":"Search returned 0 result(s)"}
