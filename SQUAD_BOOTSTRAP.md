@@ -938,7 +938,7 @@ dry-run proves it.
 | GitHub | Built into Copilot CLI | Issues, PRs, reviews |
 | Microsoft Learn (`mslearn`) | `.mcp.json` at the repo root, remote HTTP `https://learn.microsoft.com/api/mcp` | Docs-before-code checks and code samples |
 | Azure MCP Server | Installed with the Azure Skills plugin (don't duplicate it in `.mcp.json`) | Inspect and troubleshoot the sandbox; used by the skills |
-| Terraform (optional) | `.mcp.json`, HashiCorp Terraform MCP server (container or binary) | Provider and resource documentation, current versions |
+| Terraform (optional) | Opt-in, user-level or local entry, not committed to `.mcp.json`: HashiCorp Terraform MCP server (container or binary) from an approved registry (guardrail 12); see `docs/build/mcp-servers.md` | Provider and resource documentation, current versions |
 
 Rules:
 
