@@ -68,7 +68,9 @@ human gate and least-privilege RBAC for participants remain the real controls.
   `-encodedc`, ...) plus the `-e` and `-ec` aliases, with `-`, `/` or a Unicode dash as the prefix. The
   `-ExecutionPolicy` prefixes (`-ex`, `-ep`) are not matched. Option parsing stops at `-File` and `-Command`
   (and `-CommandWithArgs`), because the words after them belong to the script, so
-  `pwsh -File build.ps1 -e prod` is allowed.
+  `pwsh -File build.ps1 -e prod` is allowed. PowerShell's stop-parsing token `--%` is skipped, because the
+  calling PowerShell consumes it and passes the rest to `pwsh` as arguments, so `pwsh --% -EncodedCommand ...` and
+  `pwsh -NoProfile --% /enc ...` are denied.
 - `Start-Process` with a destructive command, whether the program and arguments are given positionally, by
   parameter name or abbreviation (`-File`, `-Arg`), as `-Name:value`, or as `-ArgumentList @(...)`. If the
   parameters cannot be bound with certainty (unknown, ambiguous or computed names) and a protected program or

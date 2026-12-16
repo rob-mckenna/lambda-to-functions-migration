@@ -775,9 +775,15 @@ const PWSH_OPTION = /^(?:[-\u2013\u2014\u2015]+|\/)([A-Za-z?][\w?-]*)([:=].*)?$/
 // Does pwsh get an encoded command through the options it parses itself? Parsing ends at -File/-Command
 // (what follows belongs to the script or the command) and at the first word that is not an option or an option's value.
 // An option not known to be a switch is assumed to take the next word, so a value is never mistaken for the script.
+// The scan is a single pass over the words that belong to this pwsh.
 function hasPowerShellEncodedFlag(args) {
   let expectValue = false;
   for (const arg of args) {
+    // The calling PowerShell consumes the stop-parsing token `--%` and passes the rest on to pwsh as ordinary
+    // arguments, so it is skipped rather than read as the first non-option word.
+    if (arg.text === '--%') {
+      continue;
+    }
     const option = PWSH_OPTION.exec(arg.text);
     if (!option) {
       if (!expectValue) {

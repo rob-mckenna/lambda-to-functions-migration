@@ -666,6 +666,34 @@ const DENIED = {
     'pwsh -enco "Z2V0LWRhdGU=" "',
     'pwsh -File ok.ps1; pwsh -enco Z2V0LWRhdGU=',
   ],
+  // Final round (security round 3): PowerShell consumes the stop-parsing token --% and hands the rest to pwsh as
+  // arguments, so an encoded flag or a protected command after it must still be found.
+  'pwsh stop-parsing token --% before an encoded flag': [
+    'pwsh --% -EncodedCommand Z2V0LWRhdGU=',
+    'powershell --% -EncodedCommand Z2V0LWRhdGU=',
+    'pwsh -NoProfile --% /enc Z2V0LWRhdGU=',
+    'pwsh --% -en Z2V0LWRhdGU=',
+    'pwsh --% -enco Z2V0LWRhdGU=',
+    'pwsh --% -e Z2V0LWRhdGU=',
+    'pwsh --% -ec Z2V0LWRhdGU=',
+    'pwsh --% /e Z2V0LWRhdGU=',
+    'pwsh --% -encodedcommand:Z2V0LWRhdGU=',
+    'pwsh --% -NoLogo -ExecutionPolicy Bypass -enc Z2V0LWRhdGU=',
+    'pwsh -NoProfile --% -NoLogo --% -enc Z2V0LWRhdGU=',
+    'pwsh -ExecutionPolicy --% Bypass -enc Z2V0LWRhdGU=',
+    'pwsh --% \u2013enc Z2V0LWRhdGU=',
+    '/usr/local/bin/pwsh --% -enc Z2V0LWRhdGU=',
+    'C:\\Program Files\\PowerShell\\7\\pwsh.exe --% /enc Z2V0LWRhdGU=',
+    'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe --% -e Z2V0LWRhdGU=',
+    'pwsh --% "-enc" Z2V0LWRhdGU=',
+    'pwsh -File ok.ps1; pwsh --% -enc Z2V0LWRhdGU=',
+    'Start-Process pwsh -ArgumentList \'--%\',\'-enc\',\'Z2V0LWRhdGU=\'',
+  ],
+  'protected command after pwsh --%': [
+    'pwsh --% -NoProfile -Command terraform destroy -auto-approve',
+    'pwsh --% -c az group delete -n rg --yes',
+    'powershell -NoProfile --% -Command terraform apply -auto-approve',
+  ],
 };
 
 const ALLOWED = [
@@ -911,6 +939,10 @@ const ALLOWED = [
   'pwsh -c Get-Date',
   'pwsh /usr/local/bin/x.ps1 -e prod',
   'pwsh -Version',
+  'pwsh --% -NoProfile -File build.ps1 -e prod',
+  'pwsh --% build.ps1 -enc prod',
+  'pwsh -NoProfile --% -ExecutionPolicy Bypass -File build.ps1',
+  'pwsh --% -Command "Get-Date" -e',
 ];
 
 for (const [label, commands] of Object.entries(DENIED)) {
@@ -946,6 +978,12 @@ test('round 3 denials name the rule that fired', () => {
     ['pwsh -en Z2V0LWRhdGU=', /encoded command flag.*any abbreviation/],
     ['pwsh -enco Z2V0LWRhdGU=', /encoded command flag.*any abbreviation/],
     ['powershell /e Z2V0LWRhdGU=', /encoded command flag.*any abbreviation/],
+    ['pwsh --% -EncodedCommand Z2V0LWRhdGU=', /encoded command flag.*any abbreviation/],
+    ['powershell --% -enc Z2V0LWRhdGU=', /encoded command flag.*any abbreviation/],
+    ['pwsh -NoProfile --% /enc Z2V0LWRhdGU=', /encoded command flag.*any abbreviation/],
+    ['/usr/local/bin/pwsh --% -e Z2V0LWRhdGU=', /encoded command flag.*any abbreviation/],
+    ['pwsh --% -Command terraform destroy -auto-approve', /Terraform\/OpenTofu destroy/],
+    ['pwsh --% -c az group delete -n rg --yes', /az group delete/],
   ];
   for (const [command, pattern] of expectations) {
     const verdict = evaluateCommand(command);
@@ -982,6 +1020,17 @@ test('payload: the tool shell decides how a computed word runs', () => {
   }
   for (const command of ['echo $CMD', 'X=$(date)', 'echo "$a $b"', 'git log $REF', '$EDITOR file.txt']) {
     assert.equal(evaluatePayload(shellPayload(command, 'bash')).deny, false, `expected allow in bash: ${command}`);
+  }
+});
+
+test('payload: pwsh --% does not hide an encoded flag, in either tool shell', () => {
+  for (const toolName of ['powershell', 'bash']) {
+    for (const command of ['pwsh --% -EncodedCommand Z2V0LWRhdGU=', 'pwsh -NoProfile --% /enc Z2V0LWRhdGU=', 'pwsh --% -e Z2V0LWRhdGU=']) {
+      const verdict = evaluatePayload(shellPayload(command, toolName));
+      assert.equal(verdict.deny, true, `expected deny in ${toolName}: ${command}`);
+      assert.match(verdict.reason, /encoded command flag/);
+    }
+    assert.equal(evaluatePayload(shellPayload('pwsh --% -NoProfile -File build.ps1 -e prod', toolName)).deny, false);
   }
 });
 
