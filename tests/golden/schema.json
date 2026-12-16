@@ -93,6 +93,10 @@
         }
       }
     },
+    "errorType": {
+      "description": "A contract-level failure code, never a runtime exception class or a message. Each function maps its failures to one of these.",
+      "enum": ["MalformedFile", "PartnerTimeout", "PartnerError", "Unexpected"]
+    },
     "result": {
       "oneOf": [
         {
@@ -101,7 +105,15 @@
           "additionalProperties": false,
           "properties": {
             "type": { "const": "success" },
-            "returned": { "$ref": "#/$defs/jsonObject" }
+            "returned": {
+              "description": "The value the function returned, if any. Never a platform response shape such as a partial batch response; use failedMessages for that.",
+              "$ref": "#/$defs/jsonObject"
+            },
+            "failedMessages": {
+              "description": "Identifiers of the input messages the function reported as failed, sorted. Omitted or empty when none failed.",
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 }
+            }
           }
         },
         {
@@ -110,7 +122,7 @@
           "additionalProperties": false,
           "properties": {
             "type": { "const": "error" },
-            "errorType": { "type": "string", "minLength": 1 }
+            "errorType": { "$ref": "#/$defs/errorType" }
           }
         }
       ]
@@ -124,7 +136,7 @@
         { "$ref": "#/$defs/itemQuery" },
         { "$ref": "#/$defs/secretRead" },
         { "$ref": "#/$defs/httpCall" },
-        { "$ref": "#/$defs/functionInvoke" },
+        { "$ref": "#/$defs/handoffSend" },
         { "$ref": "#/$defs/metricEmit" },
         { "$ref": "#/$defs/logEntry" }
       ]
@@ -138,7 +150,7 @@
         "kind": { "const": "object.put" },
         "store": { "$ref": "#/$defs/bucket" },
         "key": { "$ref": "#/$defs/logicalName" },
-        "contentType": { "type": "string" },
+        "contentType": { "description": "Recorded, not compared in parity.", "type": "string" },
         "content": { "$ref": "#/$defs/content" }
       }
     },
@@ -187,7 +199,7 @@
           "required": ["type"],
           "additionalProperties": false,
           "properties": {
-            "type": { "enum": ["attribute_not_exists", "version_equals", "status_equals"] },
+            "type": { "enum": ["not_exists", "version_equals", "status_equals"] },
             "expectedVersion": { "type": "integer", "minimum": 0 },
             "expectedStatus": { "$ref": "#/$defs/batchStatus" }
           }
@@ -195,13 +207,30 @@
         "outcome": { "enum": ["applied", "condition-failed"] },
         "attributes": { "$ref": "#/$defs/jsonObject" },
         "items": { "type": "array", "items": { "$ref": "#/$defs/jsonObject" } },
-        "unprocessedRetryRounds": { "type": "integer", "minimum": 0 }
+        "unprocessedRetryRounds": { "description": "AWS-only diagnostic (BatchWriteItem unprocessed items). Recorded, not compared in parity.", "type": "integer", "minimum": 0 }
       },
       "allOf": [
         {
           "if": { "properties": { "operation": { "const": "batch-put" } }, "required": ["operation"] },
           "then": { "required": ["items"] },
           "else": { "required": ["attributes"] }
+        },
+        {
+          "if": { "properties": { "operation": { "const": "update" } }, "required": ["operation"] },
+          "then": {
+            "properties": {
+              "attributes": {
+                "description": "The intent of an update: assigned values and counter increments.",
+                "type": "object",
+                "minProperties": 1,
+                "additionalProperties": false,
+                "properties": {
+                  "set": { "$ref": "#/$defs/jsonObject" },
+                  "increment": { "$ref": "#/$defs/jsonObject" }
+                }
+              }
+            }
+          }
         }
       ]
     },
@@ -221,7 +250,7 @@
       }
     },
     "secretRead": {
-      "description": "Secret fetched from the secret store, one effect per real fetch, so a cache hit emits nothing (Azure parity: Key Vault read).",
+      "description": "Secret fetched from the secret store, one effect per real fetch, so a cache hit emits nothing (Azure parity: Key Vault read; may be absent when a Key Vault reference supplies the value).",
       "type": "object",
       "required": ["kind", "secretId"],
       "additionalProperties": false,
@@ -272,21 +301,21 @@
         }
       }
     },
-    "functionInvoke": {
-      "description": "Function-to-function call: Event is asynchronous, RequestResponse is synchronous (Azure parity: notify queue send, or the redesigned sync path).",
+    "handoffSend": {
+      "description": "Hand-off of work to the notify sender: async is fire and forget, sync waits for a response. AWS: Lambda Invoke (Event or RequestResponse). Azure: a Service Bus notify queue send, or the redesigned sync path.",
       "type": "object",
-      "required": ["kind", "target", "invocationType", "payload"],
+      "required": ["kind", "target", "mode", "payload"],
       "additionalProperties": false,
       "properties": {
-        "kind": { "const": "function.invoke" },
+        "kind": { "const": "handoff.send" },
         "target": { "const": "bx-notify-sender" },
-        "invocationType": { "enum": ["Event", "RequestResponse"] },
+        "mode": { "enum": ["async", "sync"] },
         "payload": { "$ref": "#/$defs/jsonObject" },
         "response": { "$ref": "#/$defs/jsonObject" }
       },
       "allOf": [
         {
-          "if": { "properties": { "invocationType": { "const": "RequestResponse" } }, "required": ["invocationType"] },
+          "if": { "properties": { "mode": { "const": "sync" } }, "required": ["mode"] },
           "then": { "required": ["response"] }
         }
       ]

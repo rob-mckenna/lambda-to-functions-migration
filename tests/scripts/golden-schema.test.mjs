@@ -31,6 +31,10 @@ const FUNCTIONS = [
 ];
 const HAZARDS = Array.from({ length: 13 }, (_, i) => `H${String(i + 1).padStart(2, "0")}`);
 
+// The golden-file capture issue (#30) commits all eight golden files and sets this to true in the same change, so a
+// missing file fails from then on.
+const REQUIRE_EVERY_SCENARIO_FILE = false;
+
 // A small JSON Schema validator for exactly the keywords schema.json uses. An unsupported keyword throws, so the
 // schema can't grow a constraint that this test silently ignores.
 const ANNOTATIONS = new Set(["$schema", "title", "description", "$defs", "$comment"]);
@@ -175,6 +179,15 @@ for (const match of scenariosText.matchAll(/^\| `([^`]+\/[^`]+\/[0-9]{2})` \| `(
   inputs.push({ id: match[1], function: match[2] });
 }
 
+const goldenReadme = fs.readFileSync(path.join(goldenDir, "README.md"), "utf8");
+const readmeEffectRows = tableRows(goldenReadme.slice(goldenReadme.indexOf("\n## Effects\n"), goldenReadme.indexOf("\n## Parity rules")));
+const EFFECT_KINDS = readmeEffectRows.map((row) => names(row[0])[0]);
+const sortIdentity = Object.fromEntries(
+  tableRows(goldenReadme.slice(goldenReadme.indexOf("| `kind` | Sort identity |"), goldenReadme.indexOf("\n## Checks"))).map(
+    (row) => [names(row[0])[0], row[1].startsWith("none") ? [] : names(row[1])],
+  ),
+);
+
 test("catalogue lists exactly the eight scenarios, known functions and the golden file path", () => {
   assert.deepEqual(catalogue.map((s) => s.id), SCENARIOS);
   for (const scenario of catalogue) {
@@ -204,15 +217,16 @@ test("hazard matrix covers H01 to H13 once each, with known scenarios and functi
   }
 });
 
-test("when the PRD is present, its hazard list has the same length as the matrix", (t) => {
-  const prd = path.join(root, "SQUAD_BOOTSTRAP.md");
-  if (!fs.existsSync(prd)) return t.skip("SQUAD_BOOTSTRAP.md isn't part of this checkout");
-  const text = fs.readFileSync(prd, "utf8");
-  const start = text.indexOf("### 4.4 Deliberate migration hazards");
-  const end = text.indexOf("### 4.5", start);
-  assert.ok(start !== -1 && end !== -1, "can't find section 4.4");
-  const items = text.slice(start, end).match(/^\d+\. /gm) ?? [];
-  assert.equal(items.length, hazards.length);
+test("hazard matrix: every Partial hazard cites the issue that owns its deferred check", () => {
+  for (const hazard of hazards.filter((h) => h.status === "Partial")) {
+    assert.match(hazard.notes, /#\d+/, `${hazard.id} is Partial without an owning issue`);
+  }
+});
+
+test("the Azure counterparts section has one row for each of H01 to H13", () => {
+  const rows = tableRows(sectionBetween("## Azure counterparts", "## Checks"));
+  assert.deepEqual(rows.map((r) => names(r[0])[0]), HAZARDS);
+  for (const row of rows) assert.ok(row.every((cell) => cell.length > 0), `${row[0]} has an empty cell`);
 });
 
 test("every input id names its scenario's function, and each touched function has inputs numbered from 01", () => {
@@ -265,68 +279,88 @@ const ttlPurge = () => ({
   functions: { "bx-status-publisher": sectionOf(publish) },
 });
 
+const stuckDoc = () => ({
+  schemaVersion: 1,
+  scenario: "stuck-batch",
+  functions: {
+    "bx-status-reconciler": {
+      invocations: [
+        {
+          input: "stuck-batch/bx-status-reconciler/01",
+          result: { type: "success" },
+          effects: [
+            { kind: "item.write", table: "bx-batches", operation: "update", key: { batchId: "b" }, condition: { type: "version_equals", expectedVersion: 1 }, outcome: "condition-failed", attributes: { set: { status: "RELEASED" }, increment: { version: 1 } } },
+            { kind: "item.query", table: "bx-batches", index: "status-index", key: { status: "RELEASED" }, pages: 2, itemCount: 3 },
+            { kind: "handoff.send", target: "bx-notify-sender", mode: "sync", payload: {}, response: { receiptId: "<RECEIPT_ID:1>" } },
+            { kind: "metric.emit", namespace: "n", name: "m", unit: "Count", value: 1.5 },
+          ],
+        },
+      ],
+    },
+    "bx-notify-sender": {
+      invocations: [
+        {
+          input: "stuck-batch/bx-notify-sender/01",
+          result: { type: "error", errorType: "PartnerTimeout" },
+          effects: [
+            { kind: "object.put", store: "bx-staged", key: "b/part-new", content: { byteLength: 1, lineCount: 1, sha256: "0".repeat(64) } },
+            { kind: "message.send", queue: "bx-validate", body: {} },
+            { kind: "item.write", table: "bx-batches", operation: "update", key: { batchId: "b" }, condition: { type: "version_equals", expectedVersion: 1 }, outcome: "condition-failed", attributes: { set: { status: "NOTIFIED" } } },
+            { kind: "item.write", table: "bx-records", operation: "batch-put", key: { batchId: "b" }, outcome: "applied", items: [{ recordId: "r1" }, { recordId: "r2" }] },
+            { kind: "secret.read", secretId: "bx/partner-api" },
+            { kind: "http.call", target: "partner-api", method: "POST", path: "/notify", headers: { idempotencyKey: "<IDEMPOTENCY_KEY:1>" }, timeoutMs: 1000, attempt: 1, outcome: { type: "timeout" } },
+            { kind: "http.call", target: "partner-api", method: "POST", path: "/notify", headers: { idempotencyKey: "<IDEMPOTENCY_KEY:1>" }, timeoutMs: 1000, attempt: 2, outcome: { type: "timeout" } },
+            { kind: "log.entry", level: "INFO", message: "m", correlation: { batchId: "b" } },
+          ],
+        },
+      ],
+    },
+  },
+});
+
 test("schema accepts a document of the right shape (synthetic, not a golden file)", () => {
   assert.deepEqual(validate(ttlPurge()), []);
-  const stuck = {
-    schemaVersion: 1,
-    scenario: "stuck-batch",
-    functions: {
-      "bx-status-reconciler": {
-        invocations: [
-          {
-            input: "stuck-batch/bx-status-reconciler/01",
-            result: { type: "success" },
-            effects: [
-              { kind: "item.query", table: "bx-batches", index: "status-index", key: { status: "RELEASED" }, pages: 2, itemCount: 3 },
-              { kind: "function.invoke", target: "bx-notify-sender", invocationType: "RequestResponse", payload: {}, response: { receiptId: "<RECEIPT_ID:1>" } },
-              { kind: "metric.emit", namespace: "n", name: "m", unit: "Count", value: 1 },
-            ],
-          },
-        ],
-      },
-      "bx-notify-sender": {
-        invocations: [
-          {
-            input: "stuck-batch/bx-notify-sender/01",
-            result: { type: "error", errorType: "TimeoutError" },
-            effects: [
-              { kind: "secret.read", secretId: "bx/partner-api" },
-              { kind: "http.call", target: "partner-api", method: "POST", path: "/notify", headers: { idempotencyKey: "<IDEMPOTENCY_KEY:1>" }, timeoutMs: 1000, attempt: 1, outcome: { type: "timeout" } },
-              { kind: "item.write", table: "bx-records", operation: "batch-put", key: { batchId: "b" }, outcome: "applied", items: [] },
-              { kind: "item.write", table: "bx-batches", operation: "update", key: { batchId: "b" }, condition: { type: "version_equals", expectedVersion: 1 }, outcome: "condition-failed", attributes: {} },
-              { kind: "object.put", store: "bx-staged", key: "b/part-new", content: { byteLength: 1, lineCount: 1, sha256: "0".repeat(64) } },
-              { kind: "message.send", queue: "bx-validate", body: {} },
-              { kind: "log.entry", level: "INFO", message: "m", correlation: { batchId: "b" } },
-            ],
-          },
-        ],
-      },
-    },
-  };
-  assert.deepEqual(validate(stuck), []);
+  assert.deepEqual(validate(stuckDoc()), []);
+  const withFailures = ttlPurge();
+  withFailures.functions["bx-status-publisher"].invocations[0].result = { type: "success", failedMessages: ["m-1", "m-2"] };
+  assert.deepEqual(validate(withFailures), []);
 });
 
 test("schema rejects the realistic mistakes", () => {
+  const publisher = (d) => d.functions["bx-status-publisher"].invocations[0];
   const cases = {
     "a scenario that isn't in the catalogue": (d) => { d.scenario = "happy"; },
     "a function section the scenario doesn't touch": (d) => { d.functions["bx-record-validator"] = sectionOf(); },
     "a missing function section": (d) => { d.functions = {}; },
     "an unknown function": (d) => { d.functions["bx-other"] = sectionOf(); },
-    "an unknown effect kind": (d) => { d.functions["bx-status-publisher"].invocations[0].effects[0] = { kind: "email.send" }; },
-    "an unknown status": (d) => { d.functions["bx-status-publisher"].invocations[0].effects[0].attributes.status = "DONE"; },
-    "an input id outside the convention": (d) => { d.functions["bx-status-publisher"].invocations[0].input = "ttl-purge/1"; },
-    "an error result without an error type": (d) => { d.functions["bx-status-publisher"].invocations[0].result = { type: "error" }; },
+    "an unknown effect kind": (d) => { publisher(d).effects[0] = { kind: "email.send" }; },
+    "an AWS-shaped invoke effect": (d) => { publisher(d).effects[0] = { kind: "function.invoke", target: "bx-notify-sender", invocationType: "Event", payload: {} }; },
+    "an unknown status": (d) => { publisher(d).effects[0].attributes.status = "DONE"; },
+    "an input id outside the convention": (d) => { publisher(d).input = "ttl-purge/1"; },
+    "an error result without an error type": (d) => { publisher(d).result = { type: "error" }; },
+    "an error type outside the closed list": (d) => { publisher(d).result = { type: "error", errorType: "TimeoutError" }; },
+    "a result in the SQS partial-batch shape": (d) => { publisher(d).result = { type: "success", returned: { batchItemFailures: [{ itemIdentifier: "m" }] }, batchItemFailures: [] }; },
+    "an empty failed message identifier": (d) => { publisher(d).result = { type: "success", failedMessages: [""] }; },
     "an ARN as a resource name": (d) => {
-      d.functions["bx-status-publisher"].invocations[0].effects[0] = { kind: "object.put", store: "bx-staged", key: "arn:aws:s3:::x", content: { byteLength: 0, lineCount: 0, sha256: "0".repeat(64) } };
+      publisher(d).effects[0] = { kind: "object.put", store: "bx-staged", key: "arn:aws:s3:::x", content: { byteLength: 0, lineCount: 0, sha256: "0".repeat(64) } };
     },
     "a raw idempotency key instead of a token": (d) => {
-      d.functions["bx-status-publisher"].invocations[0].effects[0] = { kind: "http.call", target: "partner-api", method: "POST", path: "/n", headers: { idempotencyKey: "abc" }, timeoutMs: 1, attempt: 1, outcome: { type: "timeout" } };
+      publisher(d).effects[0] = { kind: "http.call", target: "partner-api", method: "POST", path: "/n", headers: { idempotencyKey: "abc" }, timeoutMs: 1, attempt: 1, outcome: { type: "timeout" } };
     },
     "a batch write without its items": (d) => {
-      d.functions["bx-status-publisher"].invocations[0].effects[0] = { kind: "item.write", table: "bx-records", operation: "batch-put", key: {}, outcome: "applied", attributes: {} };
+      publisher(d).effects[0] = { kind: "item.write", table: "bx-records", operation: "batch-put", key: {}, outcome: "applied", attributes: {} };
     },
-    "a synchronous invoke without its response": (d) => {
-      d.functions["bx-status-publisher"].invocations[0].effects[0] = { kind: "function.invoke", target: "bx-notify-sender", invocationType: "RequestResponse", payload: {} };
+    "a DynamoDB condition name": (d) => {
+      publisher(d).effects[0] = { kind: "item.write", table: "bx-batches", operation: "put", key: {}, condition: { type: "attribute_not_exists" }, outcome: "applied", attributes: {} };
+    },
+    "an update that isn't an intent": (d) => {
+      publisher(d).effects[0] = { kind: "item.write", table: "bx-batches", operation: "update", key: {}, outcome: "applied", attributes: { status: "RELEASED" } };
+    },
+    "a synchronous hand-off without its response": (d) => {
+      publisher(d).effects[0] = { kind: "handoff.send", target: "bx-notify-sender", mode: "sync", payload: {} };
+    },
+    "a hand-off to an unknown target": (d) => {
+      publisher(d).effects[0] = { kind: "handoff.send", target: "bx-notify-sender-arn", mode: "async", payload: {} };
     },
   };
   for (const [name, mutate] of Object.entries(cases)) {
@@ -336,11 +370,19 @@ test("schema rejects the realistic mistakes", () => {
   }
 });
 
+test("the schema's effect kinds are the README's effect kinds, in the same order", () => {
+  const kinds = schema.$defs.effect.oneOf.map((branch) => resolveRef(branch.$ref).properties.kind.const);
+  assert.deepEqual(kinds, EFFECT_KINDS);
+  assert.deepEqual(Object.keys(sortIdentity), EFFECT_KINDS);
+});
+
 function leaks(value) {
   const found = [];
   const walk = (v) => {
     if (typeof v === "string") {
       if (/arn:aws|https?:\/\/|(?<![\w.])\d{12}(?!\w)/i.test(v)) found.push(v);
+    } else if (typeof v === "number") {
+      if (Number.isInteger(v) && String(Math.abs(v)).length === 12) found.push(String(v));
     } else if (Array.isArray(v)) v.forEach(walk);
     else if (v && typeof v === "object") Object.entries(v).forEach(([k, x]) => { walk(k); walk(x); });
   };
@@ -348,26 +390,126 @@ function leaks(value) {
   return found;
 }
 
-test("the identifier scan finds ARNs, URLs and account-ID-like numbers anywhere in a golden document", () => {
+function canonicalJson(value) {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (value && typeof value === "object") {
+    return `{${Object.keys(value).sort().map((k) => `${JSON.stringify(k)}:${canonicalJson(value[k])}`).join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
+// The sort key of an effect: kind rank, then its identity with tokens reduced to their kind (README rule 5).
+function sortKey(effect) {
+  const identity = sortIdentity[effect.kind]
+    .map((field) => (typeof effect[field] === "string" ? effect[field] : effect[field] === undefined ? "" : canonicalJson(effect[field])))
+    .join("\n")
+    .replace(/<([A-Z_]+):\d+>/g, "<$1>");
+  return [EFFECT_KINDS.indexOf(effect.kind), identity];
+}
+
+const outOfOrder = (a, b) => a[0] > b[0] || (a[0] === b[0] && a[1] > b[1]);
+
+function numbers(value, found = []) {
+  if (typeof value === "number") found.push(value);
+  else if (Array.isArray(value)) value.forEach((v) => numbers(v, found));
+  else if (value && typeof value === "object") Object.values(value).forEach((v) => numbers(v, found));
+  return found;
+}
+
+// Everything the golden-file contract says about one file, beyond the schema's shape.
+function goldenProblems(doc, requireComplete = true) {
+  const problems = validate(doc).map((e) => `schema: ${e}`);
+  if (problems.length > 0) return problems;
+  const strictlyAscending = (list) => list.every((x, i) => i === 0 || list[i - 1] < x);
+  for (const [fn, section] of Object.entries(doc.functions)) {
+    const inputIds = section.invocations.map((i) => i.input);
+    const prefix = `${doc.scenario}/${fn}/`;
+    for (const input of inputIds) {
+      if (!input.startsWith(prefix)) problems.push(`${fn}: input ${input} doesn't belong to this section`);
+      else if (!inputs.some((i) => i.id === input)) problems.push(`${fn}: unknown input ${input}`);
+    }
+    if (!strictlyAscending(inputIds)) problems.push(`${fn}: invocations aren't sorted by input id`);
+    if (requireComplete) {
+      for (const input of inputs.filter((i) => i.id.startsWith(prefix))) {
+        if (!inputIds.includes(input.id)) problems.push(`${fn}: missing input ${input.id}`);
+      }
+    }
+    for (const invocation of section.invocations) {
+      const failed = invocation.result.failedMessages ?? [];
+      if (!strictlyAscending(failed)) problems.push(`${invocation.input}: failedMessages aren't sorted`);
+      const keys = invocation.effects.map(sortKey);
+      keys.forEach((key, i) => {
+        if (i > 0 && outOfOrder(keys[i - 1], key)) problems.push(`${invocation.input}: effect ${i} (${invocation.effects[i].kind}) is out of canonical order`);
+      });
+      for (const effect of invocation.effects) {
+        const ids = (effect.items ?? []).map((item) => String(item.recordId));
+        if (ids.some((id, i) => i > 0 && ids[i - 1] > id)) problems.push(`${invocation.input}: batch-put items aren't sorted by recordId`);
+      }
+    }
+  }
+  for (const n of numbers(doc)) {
+    if (!Number.isFinite(n) || Number(n.toFixed(6)) !== n) problems.push(`number ${n} isn't rounded to 6 decimal places`);
+  }
+  for (const found of leaks(doc)) problems.push(`resource identifier ${found}`);
+  return problems;
+}
+
+test("the identifier scan finds ARNs, URLs and account-ID-like values anywhere in a golden document", () => {
   assert.deepEqual(leaks(ttlPurge()), []);
   assert.equal(leaks({ a: [{ b: "arn:aws:sqs:us-east-1:ACCOUNT_ID:q" }] }).length, 1);
   assert.equal(leaks({ a: { "https://sqs.example.com/q": 1 } }).length, 1);
   assert.equal(leaks({ a: `queue ${"1".repeat(12)}` }).length, 1);
+  assert.equal(leaks({ a: Number("1".repeat(12)) }).length, 1);
 });
 
-test("every committed golden file is a catalogue scenario, validates, and carries no resource identifiers", () => {
+test("the golden-file checks accept a canonical document and reject documents that break the contract", () => {
+  assert.deepEqual(goldenProblems(stuckDoc(), false), []);
+  const mutations = {
+    "effects out of kind order": (d) => { d.functions["bx-notify-sender"].invocations[0].effects.reverse(); },
+    "effects out of identity order within a kind": (d) => { d.functions["bx-notify-sender"].invocations[0].effects.splice(2, 2, ...d.functions["bx-notify-sender"].invocations[0].effects.slice(2, 4).reverse()); },
+    "batch-put items out of order": (d) => { d.functions["bx-notify-sender"].invocations[0].effects[3].items.reverse(); },
+    "failed messages out of order": (d) => { d.functions["bx-notify-sender"].invocations[0].result = { type: "success", failedMessages: ["m-2", "m-1"] }; },
+    "an input id from another function's section": (d) => { d.functions["bx-notify-sender"].invocations[0].input = "stuck-batch/bx-status-reconciler/01"; },
+    "an input id the catalogue doesn't list": (d) => { d.functions["bx-notify-sender"].invocations[0].input = "stuck-batch/bx-notify-sender/09"; },
+    "a number with more than 6 decimal places": (d) => { d.functions["bx-status-reconciler"].invocations[0].effects[3].value = 0.1234567; },
+    "a 12-digit account number": (d) => { d.functions["bx-status-reconciler"].invocations[0].effects[3].value = Number("7".repeat(12)); },
+  };
+  for (const [name, mutate] of Object.entries(mutations)) {
+    const doc = stuckDoc();
+    mutate(doc);
+    assert.ok(goldenProblems(doc, false).length > 0, `the checks accepted ${name}`);
+  }
+  const reordered = stuckDoc();
+  reordered.functions["bx-notify-sender"].invocations[0].effects.reverse();
+  assert.ok(goldenProblems(reordered, false).some((p) => p.includes("out of canonical order")));
+  const incomplete = {
+    schemaVersion: 1,
+    scenario: "concurrent-last-part",
+    functions: { "bx-record-validator": { invocations: [{ input: "concurrent-last-part/bx-record-validator/01", result: { type: "success" }, effects: [] }] } },
+  };
+  assert.deepEqual(goldenProblems(incomplete, false), []);
+  assert.ok(goldenProblems(incomplete, true).some((p) => p.includes("missing input concurrent-last-part/bx-record-validator/02")));
+});
+
+test("tokens don't change the sort order, and equal identities keep their emission order", () => {
+  const write = (id, version) => ({ kind: "item.write", table: "bx-batches", operation: "put", key: { batchId: id }, outcome: "applied", attributes: { version } });
+  const doc = ttlPurge();
+  doc.functions["bx-status-publisher"].invocations[0].effects = [write("<BATCH_ID:2>", 1), write("<BATCH_ID:1>", 2)];
+  assert.deepEqual(goldenProblems(doc, false), []);
+  const attempts = stuckDoc().functions["bx-notify-sender"].invocations[0].effects.filter((e) => e.kind === "http.call");
+  assert.deepEqual(attempts.map((e) => e.attempt), [1, 2]);
+});
+
+test("every committed golden file is a catalogue scenario and meets the golden-file contract", () => {
   const files = fs.readdirSync(goldenDir).filter((f) => f.endsWith(".json") && f !== "schema.json");
   for (const file of files) {
     const id = file.slice(0, -".json".length);
     assert.ok(SCENARIOS.includes(id), `${file} isn't a catalogue scenario`);
     const doc = JSON.parse(fs.readFileSync(path.join(goldenDir, file), "utf8"));
     assert.equal(doc.scenario, id, `${file}: scenario field must equal the file name`);
-    assert.deepEqual(validate(doc), [], `${file} doesn't validate`);
-    assert.deepEqual(leaks(doc), [], `${file} contains resource identifiers`);
-    for (const [fn, section] of Object.entries(doc.functions)) {
-      const inputIds = section.invocations.map((i) => i.input);
-      assert.deepEqual(inputIds, [...inputIds].sort(), `${file}: ${fn} invocations aren't sorted by input id`);
-      for (const input of inputIds) assert.ok(inputs.some((i) => i.id === input), `${file}: unknown input ${input}`);
-    }
+    assert.deepEqual(goldenProblems(doc), [], `${file} breaks the golden-file contract`);
+  }
+  if (REQUIRE_EVERY_SCENARIO_FILE) {
+    for (const id of SCENARIOS) assert.ok(files.includes(`${id}.json`), `no golden file for ${id}`);
   }
 });
