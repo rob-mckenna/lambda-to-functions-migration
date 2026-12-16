@@ -428,5 +428,15 @@
     "status": "active",
     "createdAt": "2026-12-16T21:52:57.374Z",
     "updatedAt": "2026-12-16T21:52:57.374Z"
+  },
+  {
+    "id": "b6c6af09-d9a4-44d5-b29e-8ce2d0ab474e",
+    "class": "DECISION",
+    "loadGuidance": "ALWAYS",
+    "title": "bx-status-publisher level: keep Simple with change-feed flag",
+    "path": ".squad\\decisions\\inbox\\rob-mckenna-via-copilot-bx-status-publisher-level-keep-simple-with-change-feed-flag-b6c6af09.md",
+    "status": "active",
+    "createdAt": "2026-12-16T22:38:16.038Z",
+    "updatedAt": "2026-12-16T22:38:16.038Z"
   }
 ]
