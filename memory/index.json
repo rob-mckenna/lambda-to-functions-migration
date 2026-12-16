@@ -398,5 +398,15 @@
     "status": "active",
     "createdAt": "2026-12-16T17:48:36.537Z",
     "updatedAt": "2026-12-16T17:48:36.537Z"
+  },
+  {
+    "id": "4e83fbc2-9148-430f-a58b-c579e23a4290",
+    "class": "DECISION",
+    "loadGuidance": "ALWAYS",
+    "title": "Q48: split CI from the denylist scan",
+    "path": ".squad\\decisions\\inbox\\rob-mckenna-via-copilot-q48-split-ci-from-the-denylist-scan-4e83fbc2.md",
+    "status": "active",
+    "createdAt": "2026-12-16T18:53:59.679Z",
+    "updatedAt": "2026-12-16T18:53:59.679Z"
   }
 ]
