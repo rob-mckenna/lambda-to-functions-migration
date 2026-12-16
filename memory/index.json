@@ -388,5 +388,15 @@
     "status": "active",
     "createdAt": "2026-12-16T01:59:48.263Z",
     "updatedAt": "2026-12-16T01:59:48.263Z"
+  },
+  {
+    "id": "9e298a04-358a-4a3c-9fca-133d57276a31",
+    "class": "DECISION",
+    "loadGuidance": "ALWAYS",
+    "title": "Q47 and participant-edition follow-up policy",
+    "path": ".squad\\decisions\\inbox\\rob-mckenna-via-copilot-q47-and-participant-edition-follow-up-policy-9e298a04.md",
+    "status": "active",
+    "createdAt": "2026-12-16T17:48:36.537Z",
+    "updatedAt": "2026-12-16T17:48:36.537Z"
   }
 ]
