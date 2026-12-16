@@ -1,0 +1,259 @@
+# Test scenarios
+
+The scenario catalogue shared by the AWS characterization tests and the Azure parity tests. Each scenario drives
+the functions it touches with fixed inputs and produces **normalized effects**, saved as one golden file per
+scenario. The effect model, normalization rules and file shape are in [`golden/README.md`](golden/README.md); the
+machine-checkable shape is [`golden/schema.json`](golden/schema.json).
+
+**Status.** This file and the schema are the contract. The functions, the characterization tests and the golden
+files themselves come later, because effect values can only be captured from running code. Where the scenarios
+leave a design choice to the function, it is listed under [Open design points](#open-design-points) and the golden
+file records the choice.
+
+**Test data.** Batch files come from the deterministic generator (`node data/generate.mjs`, see
+[`../data/README.md`](../data/README.md)), so every scenario input is reproducible. Fixture resources use opaque
+names; nothing in a scenario needs an account ID or an ARN (see
+[Normalization](golden/README.md#normalization)).
+
+## Functions
+
+| Function | Runtime | Test runner | Input event |
+|---|---|---|---|
+| `bx-intake-splitter` | Java 17 | JUnit 5 and Mockito | SQS records, each carrying an S3 `ObjectCreated` notification |
+| `bx-record-validator` | Node.js 20, CommonJS | Node.js test runner | SQS records (batch up to 10, partial batch response) |
+| `bx-status-publisher` | Node.js 22, ESM | Node.js test runner | DynamoDB Streams records (`MODIFY` and `REMOVE` only) |
+| `bx-release-router` | Node.js 22, TypeScript | Node.js test runner | SQS records whose body is an SNS envelope |
+| `bx-notify-sender` | Node.js 20, ESM | Node.js test runner | Asynchronous (`Event`) or synchronous (`RequestResponse`) invoke payload |
+| `bx-status-reconciler` | Java 17, Powertools | JUnit 5 and Mockito | Scheduler event, hourly |
+
+## Scenario catalogue
+
+Functions are listed in pipeline order. That order is also the order golden-file tokens are numbered in.
+
+| Scenario | Name | Functions touched | Golden file |
+|---|---|---|---|
+| `happy-path` | Happy path | `bx-intake-splitter`, `bx-record-validator`, `bx-status-publisher`, `bx-release-router`, `bx-notify-sender` | `tests/golden/happy-path.json` |
+| `malformed-trailer` | Malformed trailer | `bx-intake-splitter` | `tests/golden/malformed-trailer.json` |
+| `duplicate-delivery` | Duplicate delivery | `bx-intake-splitter`, `bx-release-router` | `tests/golden/duplicate-delivery.json` |
+| `poison-record` | Poison record | `bx-record-validator`, `bx-status-publisher` | `tests/golden/poison-record.json` |
+| `partner-timeout` | Partner timeout | `bx-notify-sender` | `tests/golden/partner-timeout.json` |
+| `stuck-batch` | Stuck batch | `bx-status-reconciler`, `bx-notify-sender` | `tests/golden/stuck-batch.json` |
+| `ttl-purge` | TTL purge | `bx-status-publisher` | `tests/golden/ttl-purge.json` |
+| `concurrent-last-part` | Concurrent last-part completion | `bx-record-validator` | `tests/golden/concurrent-last-part.json` |
+
+## Hazard matrix
+
+The deliberate migration hazards, each mapped to at least one scenario and one function. A hazard marked
+**Partial** has a facet no scenario can observe offline; the Notes column names it and says what checks it
+instead. Hazard ids are stable (`H01` to `H13`).
+
+| Id | Hazard | Scenarios | Functions | Status | Notes |
+|---|---|---|---|---|---|
+| `H01` | SNS envelope inside the SQS body (raw delivery off); the router double-parses | `happy-path`, `duplicate-delivery` | `bx-release-router` | Covered | Router inputs are SQS records whose body is the SNS notification envelope. The subscription's raw-delivery setting is template configuration |
+| `H02` | SQS partial batch response (`batchItemFailures`) and a DLQ after three receives | `poison-record`, `happy-path` | `bx-record-validator` | Partial | The function's contract (the failing message in `batchItemFailures`, an empty list otherwise, same result at receive counts 1 to 3) is covered. SQS performs the move to the DLQ, so `maxReceiveCount: 3` is checked in the template tests, not in a golden file |
+| `H03` | DynamoDB Streams `REMOVE` events (TTL expiry) handled as `PURGED` | `ttl-purge` | `bx-status-publisher` | Covered | The TTL record carries the service `userIdentity`. The event filter that delivers only `MODIFY` and `REMOVE` is template configuration |
+| `H04` | Conditional writes: `attribute_not_exists` (idempotent create) and a `version` check (optimistic concurrency) | `happy-path`, `duplicate-delivery`, `concurrent-last-part`, `stuck-batch` | `bx-intake-splitter`, `bx-release-router`, `bx-record-validator`, `bx-status-reconciler` | Covered | Both a condition that applies and one that fails appear as `item.write` effects |
+| `H05` | GSI query by status with pagination (`LastEvaluatedKey`) | `stuck-batch` | `bx-status-reconciler` | Covered | The fixture returns at least two pages for one status |
+| `H06` | Async invoke with retries and an on-failure destination | `happy-path`, `partner-timeout` | `bx-release-router`, `bx-notify-sender` | Partial | The `Event` invoke by the router and the sender's failed result are covered. Lambda performs the retries and the delivery to `bx-notify-dlq`, so `MaximumRetryAttempts: 2` and the destination are checked in the template tests |
+| `H07` | Sync invoke (`RequestResponse`) whose result the caller stores | `stuck-batch` | `bx-status-reconciler`, `bx-notify-sender` | Covered | The reconciler stores the `receiptId` the sender returns |
+| `H08` | Secrets Manager read with an in-memory cache | `stuck-batch`, `partner-timeout`, `happy-path` | `bx-notify-sender` | Covered | A cache hit shows as the absence of a `secret.read` in the second invocation of a warm instance |
+| `H09` | Outbound call from a VPC through NAT to an allow-listed partner endpoint, with a timeout, retry with jitter and an idempotency key | `happy-path`, `partner-timeout` | `bx-notify-sender` | Partial | Timeout, retries and the reused idempotency key are covered. The VPC attachment, NAT egress and the allow-list are infrastructure, checked by the template and `aws/README.md` network section |
+| `H10` | Configuration through environment variables holding ARNs, queue URLs and table names | `happy-path`, `stuck-batch` | `bx-intake-splitter`, `bx-record-validator`, `bx-status-publisher`, `bx-release-router`, `bx-notify-sender`, `bx-status-reconciler` | Covered | Every function runs against opaque environment values and effects are recorded by logical name, so a hard-coded name fails the golden comparison |
+| `H11` | Powertools structured logging, EMF metrics and X-Ray tracing | `happy-path`, `stuck-batch` | `bx-record-validator`, `bx-status-publisher`, `bx-release-router`, `bx-notify-sender`, `bx-status-reconciler` | Partial | Logging (Node.js functions and the reconciler) and EMF metrics (reconciler) are `log.entry` and `metric.emit` effects. X-Ray active tracing can't be observed offline and is checked in the template tests. The splitter has no Powertools |
+| `H12` | Streaming a large object and writing several outputs | `happy-path` | `bx-intake-splitter` | Partial | The scenario streams the object in chunks that split lines and writes three part files. Bounded memory on a large file isn't a golden effect; the splitter's own unit test covers it |
+| `H13` | Mixed module styles and runtimes (CommonJS, ESM, TypeScript; `nodejs20.x`, `nodejs22.x`, `java17`) | `happy-path`, `stuck-batch` | `bx-intake-splitter`, `bx-record-validator`, `bx-status-publisher`, `bx-release-router`, `bx-notify-sender`, `bx-status-reconciler` | Partial | Every module style runs in a scenario. The runtime identifiers are template configuration, checked in the template tests |
+
+## Scenarios and inputs
+
+### Input conventions
+
+- An **input id** is `<scenario>/<function>/<nn>` and appears in the golden file as `invocations[].input`.
+- **Source** is `authored` (the fixture is written by hand from the AWS event documentation, with the content
+  below) or `chain` (the fixture is the AWS event envelope around an upstream golden effect, so the pipeline's
+  real output feeds the next function). Chained inputs can't exist before the upstream golden file does.
+- Event envelopes follow the AWS documentation: an
+  [S3 event notification](https://docs.aws.amazon.com/AmazonS3/latest/userguide/notification-content-structure.html)
+  carried in an SQS record body; an [SNS notification envelope](https://docs.aws.amazon.com/sns/latest/dg/sns-large-payload-raw-message-delivery.html)
+  (raw message delivery disabled) in an SQS record body; a DynamoDB Streams record; an SQS batch for a
+  [partial batch response](https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-errorhandling.html), returning
+  `batchItemFailures` with `itemIdentifier` values; and a Lambda
+  [`Invoke`](https://docs.aws.amazon.com/lambda/latest/api/API_Invoke.html) payload with `Event` or
+  `RequestResponse`.
+- **Fixtures** use stubs, not an AWS account: mocked AWS SDK v3 clients (Node.js), Mockito (Java), and an HTTP
+  stub for the partner API. A DynamoDB test double that implements condition expressions and atomic counters is
+  required wherever a scenario depends on conditional writes.
+- **Clock and randomness** are injected. The partner stub and timers run on fake time, so no scenario waits.
+- **Batch files** are generated with `node data/generate.mjs --seed 42 --records 10`. The file has 5 `NEW`,
+  4 `CHANGE` and 1 `CLOSE` detail records, so the splitter writes three part files. Its trailer is
+  `T|10|5|4|1|52435`.
+- **Object key** for the fixture drop is `incoming/BX-601104.dat` in `bx-landing`, version ID `v-0001`.
+- **Opaque environment values**: tests set resource variables to opaque strings (for example the logical name
+  itself). If a function needs an ARN-shaped value, use a clearly synthetic one such as
+  `arn:aws:sns:us-east-1:ACCOUNT_ID:bx-batch-status` with the literal `ACCOUNT_ID`; never a 12-digit number.
+
+### `happy-path`
+
+A valid file travels the whole pipeline to `NOTIFIED`.
+
+| Input id | Function | Delivered as | Content | Source |
+|---|---|---|---|---|
+| `happy-path/bx-intake-splitter/01` | `bx-intake-splitter` | SQS record with one S3 `ObjectCreated` notification | The 10-record file above, served as a stream in 64-byte chunks so lines split across chunks. Pre-state: `bx-batches` empty | authored |
+| `happy-path/bx-record-validator/01` | `bx-record-validator` | SQS batch of three, one per part | The part messages the splitter sent. Pre-state: the batch item the splitter wrote, status `RECEIVED`, counters zero | chain: splitter 01 |
+| `happy-path/bx-status-publisher/01` | `bx-status-publisher` | Stream batch of two `MODIFY` records | A counter-only update (status unchanged), then `RECEIVED` to `VALIDATED` | chain: validator 01 |
+| `happy-path/bx-status-publisher/02` | `bx-status-publisher` | Stream batch of one `MODIFY` record | `VALIDATED` to `RELEASED` | chain: router 01 |
+| `happy-path/bx-status-publisher/03` | `bx-status-publisher` | Stream batch of one `MODIFY` record | `RELEASED` to `NOTIFIED` | chain: sender 01 |
+| `happy-path/bx-release-router/01` | `bx-release-router` | SQS record whose body is an SNS envelope | `batch.status.changed` for status `VALIDATED`, with the `status` message attribute. Pre-state: batch item at `VALIDATED`, version 1 | chain: publisher 01 |
+| `happy-path/bx-notify-sender/01` | `bx-notify-sender` | Asynchronous invoke (`Event`) | The router's payload. Pre-state: secret `bx/partner-api` holds a placeholder; the partner stub answers success | chain: router 01 |
+
+Invariants (the golden file must show them):
+
+- Splitter: one `item.write` put with `attribute_not_exists` that applies; three `object.put` to `bx-staged`, one
+  per record type, under the batch's key prefix, with 5, 4 and 1 lines; three `message.send` to `bx-validate`.
+- Validator: `result.returned.batchItemFailures` is empty; one `batch-put` into `bx-records` per part (10 items in
+  all); counters updated per part; exactly one update sets `VALIDATED`, with a version condition, and it comes from
+  the invocation's last part.
+- Publisher: no `event.publish` for the counter-only update; one per status change, each with the `status`
+  attribute; no event for a record whose status didn't change.
+- Router: one `object.put` to `bx-releases` (manifest); one `item.write` update to `RELEASED` with
+  `version_equals`; one `function.invoke` with `Event`.
+- Sender: one `secret.read`; one `http.call` POST with an `<IDEMPOTENCY_KEY:n>` token, attempt 1, response 2xx; one
+  `item.write` storing the receipt and `NOTIFIED`.
+- Powertools-based functions emit their `log.entry` effects with the `batchId` correlation.
+
+### `malformed-trailer`
+
+The trailer's total doesn't match the file, so the splitter must refuse it before staging anything.
+
+| Input id | Function | Delivered as | Content | Source |
+|---|---|---|---|---|
+| `malformed-trailer/bx-intake-splitter/01` | `bx-intake-splitter` | SQS record with one S3 `ObjectCreated` notification | The 10-record file with the trailer's total detail count changed from 10 to 11 (the per-action counts and the units total are untouched). Pre-state: `bx-batches` empty | authored |
+
+Invariants: no `object.put` to `bx-staged` and no `message.send` to `bx-validate`. What the function does with the
+rejected file (an error result or a success result plus a rejected batch item) is
+[open design point DP-1](#open-design-points).
+
+### `duplicate-delivery`
+
+Queues deliver at least once. The same message arrives twice and must not repeat its effects.
+
+| Input id | Function | Delivered as | Content | Source |
+|---|---|---|---|---|
+| `duplicate-delivery/bx-intake-splitter/01` | `bx-intake-splitter` | SQS record with one S3 `ObjectCreated` notification | Same as `happy-path/bx-intake-splitter/01`. Pre-state: `bx-batches` empty | authored |
+| `duplicate-delivery/bx-intake-splitter/02` | `bx-intake-splitter` | The identical SQS record again | Pre-state: the state after invocation 01 | authored |
+| `duplicate-delivery/bx-release-router/01` | `bx-release-router` | SQS record whose body is an SNS envelope | `VALIDATED` event as in `happy-path/bx-release-router/01` | authored |
+| `duplicate-delivery/bx-release-router/02` | `bx-release-router` | The identical SQS record again | Pre-state: the state after invocation 01 (status `RELEASED`, version incremented) | authored |
+
+Invariants:
+
+- Splitter 02: its create is `attribute_not_exists` with outcome `condition-failed`; no `message.send`, no
+  `object.put` (the batch item is created first, so a duplicate stops there).
+- Router 02: its `RELEASED` update is `version_equals` with outcome `condition-failed`; no `function.invoke`. Any
+  `object.put` it makes has the same key and digest as in invocation 01.
+- Neither duplicate returns an error result: a duplicate is a normal outcome.
+
+### `poison-record`
+
+One bad message in a validate batch must not fail the whole batch, and a bad record in the last part must reject
+the batch.
+
+| Input id | Function | Delivered as | Content | Source |
+|---|---|---|---|---|
+| `poison-record/bx-record-validator/01` | `bx-record-validator` | SQS batch of three, receive count 1 | Messages 1 and 3 are valid part messages (the `NEW` and `CLOSE` parts of the 10-record file). Message 2's body isn't valid JSON. Pre-state: the batch item at `RECEIVED`, counters zero | authored |
+| `poison-record/bx-record-validator/02` | `bx-record-validator` | SQS batch of one (the poison message), receive count 2 | Same message as in 01 | authored |
+| `poison-record/bx-record-validator/03` | `bx-record-validator` | SQS batch of one (the poison message), receive count 3 | Same message as in 01 | authored |
+| `poison-record/bx-record-validator/04` | `bx-record-validator` | SQS batch of one | The last part of a three-part batch, with one detail record whose action is `REOPEN` (not `NEW`, `CHANGE` or `CLOSE`). Pre-state: the other two parts completed | authored |
+| `poison-record/bx-status-publisher/01` | `bx-status-publisher` | Stream batch of one `MODIFY` record | `RECEIVED` to `REJECTED` | chain: validator 04 |
+
+Invariants:
+
+- Validator 01, 02 and 03: `result.returned.batchItemFailures` contains exactly the poison message's identifier;
+  in 01 the two valid parts are written and counted, and the batch isn't finalized. 02 and 03 give the same result.
+  The move to the DLQ after the third receive is performed by SQS ([hazard H02](#hazard-matrix)).
+- Validator 04: no failure is reported for the message; the final-status update sets `REJECTED` with a condition.
+- Publisher 01: one `event.publish` with the `status` attribute `REJECTED`.
+
+### `partner-timeout`
+
+The partner API doesn't answer in time.
+
+| Input id | Function | Delivered as | Content | Source |
+|---|---|---|---|---|
+| `partner-timeout/bx-notify-sender/01` | `bx-notify-sender` | Asynchronous invoke (`Event`) | The router's payload for a `RELEASED` batch. The partner stub exceeds the timeout on every attempt | authored |
+| `partner-timeout/bx-notify-sender/02` | `bx-notify-sender` | Asynchronous invoke (`Event`) | Same payload. The stub exceeds the timeout on attempt 1 and succeeds on attempt 2 | authored |
+
+Invariants:
+
+- Sender 01: at least two `http.call` effects with consecutive `attempt` numbers, the same `timeoutMs`, the outcome
+  `timeout` and the same `<IDEMPOTENCY_KEY:1>` token; one `secret.read`; no receipt write and no `NOTIFIED`; the
+  result is `error`, so Lambda's asynchronous retries and the on-failure destination apply ([hazard H06](#hazard-matrix)).
+- Sender 02: a `timeout` attempt followed by a `response` attempt with the same idempotency key token, then the
+  receipt and `NOTIFIED` writes; the result is `success`.
+- Jitter delays are never recorded.
+
+### `stuck-batch`
+
+The hourly reconciliation finds batches stuck past `STUCK_BATCH_HOURS` and nudges them through a synchronous
+invoke.
+
+| Input id | Function | Delivered as | Content | Source |
+|---|---|---|---|---|
+| `stuck-batch/bx-status-reconciler/01` | `bx-status-reconciler` | Scheduler event | Pre-state in `bx-batches`: two `RELEASED` batches older than `STUCK_BATCH_HOURS`, one `RELEASED` batch younger than it, and one batch whose counters disagree with `bx-records`. The `status-index` query for the stuck status returns two pages (the first has a `LastEvaluatedKey`). The sender stub returns a receipt | authored |
+| `stuck-batch/bx-notify-sender/01` | `bx-notify-sender` | Synchronous invoke (`RequestResponse`) | The reconciler's payload for the first stuck batch. Fresh instance | chain: reconciler 01 |
+| `stuck-batch/bx-notify-sender/02` | `bx-notify-sender` | Synchronous invoke (`RequestResponse`) | The reconciler's payload for the second stuck batch. The same warm instance as 01 | chain: reconciler 01 |
+
+Invariants:
+
+- Reconciler: an `item.query` effect on `status-index` with `pages` of at least 2; a recount query on
+  `bx-records` for the batches it checks; an `item.write` update with `version_equals` that corrects the drifted
+  counters; two `function.invoke` effects with `RequestResponse`, each with a `response` holding the receipt; an
+  `item.write` update storing each receipt, with `version_equals`; at least one `metric.emit`; the young batch gets
+  no invoke.
+- Sender 01: one `secret.read`. Sender 02: no `secret.read` (the cache). Both return `{ receiptId }` as a token.
+- The harness keeps module state between the two sender invocations, as a warm Lambda instance does.
+
+### `ttl-purge`
+
+DynamoDB's TTL deletes an expired batch item and the stream reports it.
+
+| Input id | Function | Delivered as | Content | Source |
+|---|---|---|---|---|
+| `ttl-purge/bx-status-publisher/01` | `bx-status-publisher` | Stream batch of one `REMOVE` record | Old image of a `NOTIFIED` batch item; `userIdentity` type `Service` and principal `dynamodb.amazonaws.com`, which is how [DynamoDB marks TTL deletions](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/time-to-live-ttl-streams.html) | authored |
+
+Invariants: exactly one `event.publish`, with the `status` attribute `PURGED`, and nothing else besides logs.
+
+### `concurrent-last-part`
+
+Two invocations complete the last two parts of a batch at the same time. Only one may finalize it.
+
+| Input id | Function | Delivered as | Content | Source |
+|---|---|---|---|---|
+| `concurrent-last-part/bx-record-validator/01` | `bx-record-validator` | SQS batch of one | The `CHANGE` part of the 10-record file. Pre-state: the `NEW` part is already counted; the `CLOSE` part is in flight | authored |
+| `concurrent-last-part/bx-record-validator/02` | `bx-record-validator` | SQS batch of one | The `CLOSE` part, run interleaved with 01 on the same stateful DynamoDB test double | authored |
+
+Invariants:
+
+- Exactly one of the two invocations has an applied final-status update (`VALIDATED`); the other either makes no
+  final-status write or has it as `condition-failed`.
+- Neither returns `batchItemFailures` for the lost race, and both results are `success`.
+- Each writes its own part's items, and the counters add up to the batch's detail count once both finish.
+- The harness interleaves the two deterministically (a barrier between the counter update and the final-status
+  write) and releases invocation 01 first, so the winner is the same on every run.
+
+## Open design points
+
+The scenarios fix the observable contract. These choices belong to the functions; the golden file records what the
+AWS code does, and the Azure parity tests follow it.
+
+| Id | Question | Used by |
+|---|---|---|
+| DP-1 | Does a malformed trailer end in an error result (the message is retried and dead-lettered) or a success result plus a rejected batch item? A deterministic fault argues for the second | `malformed-trailer` |
+| DP-2 | Which statuses does the reconciler query, and which are "stuck"? The scenario assumes it queries `RELEASED` and treats those older than `STUCK_BATCH_HOURS` as stuck | `stuck-batch` |
+| DP-3 | Body shapes: the part message sent to `bx-validate`, the `batch.status.changed` event, the release manifest and the notify payload | all |
+| DP-4 | Metric names and dimensions in the reconciler | `stuck-batch` |
+| DP-5 | The sender signals a failed partner call by throwing, so Lambda's retries and the destination apply | `partner-timeout` |
+
+## Checks
+
+`node --test tests/scripts/golden-schema.test.mjs` checks that this file's hazard matrix covers all thirteen
+hazards with known scenarios and functions, that every scenario's input ids use known functions, that the schema's
+per-scenario function sections match the catalogue, and that any committed golden file validates.

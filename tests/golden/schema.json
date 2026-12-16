@@ -1,0 +1,429 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Batch Exchange golden file (normalized effects for one end-to-end scenario)",
+  "description": "One file per scenario at tests/golden/<scenario>.json. It holds a section for every function the scenario touches, and each section lists the normalized effects of every invocation. The catalogue in tests/scenarios.md decides which functions a scenario touches; the allOf block at the bottom enforces it. Normalization rules: tests/golden/README.md.",
+  "type": "object",
+  "required": ["schemaVersion", "scenario", "functions"],
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "scenario": {
+      "enum": [
+        "happy-path",
+        "malformed-trailer",
+        "duplicate-delivery",
+        "poison-record",
+        "partner-timeout",
+        "stuck-batch",
+        "ttl-purge",
+        "concurrent-last-part"
+      ]
+    },
+    "functions": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": false,
+      "properties": {
+        "bx-intake-splitter": { "$ref": "#/$defs/functionSection" },
+        "bx-record-validator": { "$ref": "#/$defs/functionSection" },
+        "bx-status-publisher": { "$ref": "#/$defs/functionSection" },
+        "bx-release-router": { "$ref": "#/$defs/functionSection" },
+        "bx-notify-sender": { "$ref": "#/$defs/functionSection" },
+        "bx-status-reconciler": { "$ref": "#/$defs/functionSection" }
+      }
+    }
+  },
+  "$defs": {
+    "logicalName": {
+      "description": "A logical resource name, never an ARN, URL, account ID or Region.",
+      "type": "string",
+      "pattern": "^(?!arn:)(?!https?://)\\S+$"
+    },
+    "token": {
+      "description": "Placeholder for a generated value: <KIND:n>, numbered from 1 in order of first appearance.",
+      "type": "string",
+      "pattern": "^<[A-Z_]+:[0-9]+>$"
+    },
+    "batchStatus": {
+      "enum": ["RECEIVED", "VALIDATED", "REJECTED", "RELEASED", "NOTIFIED", "PURGED"]
+    },
+    "bucket": { "enum": ["bx-landing", "bx-staged", "bx-releases"] },
+    "queue": { "enum": ["bx-intake", "bx-validate", "bx-release", "bx-audit", "bx-notify-dlq"] },
+    "table": { "enum": ["bx-batches", "bx-records"] },
+    "jsonObject": { "type": "object" },
+    "content": {
+      "description": "Digest of an object body: bytes are UTF-8, lines end with LF.",
+      "type": "object",
+      "required": ["byteLength", "lineCount", "sha256"],
+      "additionalProperties": false,
+      "properties": {
+        "byteLength": { "type": "integer", "minimum": 0 },
+        "lineCount": { "type": "integer", "minimum": 0 },
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      }
+    },
+    "functionSection": {
+      "type": "object",
+      "required": ["invocations"],
+      "additionalProperties": false,
+      "properties": {
+        "invocations": {
+          "description": "Sorted by input id.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/invocation" }
+        }
+      }
+    },
+    "invocation": {
+      "type": "object",
+      "required": ["input", "result", "effects"],
+      "additionalProperties": false,
+      "properties": {
+        "input": {
+          "description": "Input id from tests/scenarios.md: <scenario>/<function>/<nn>.",
+          "type": "string",
+          "pattern": "^[a-z]+(-[a-z]+)*/bx-[a-z]+(-[a-z]+)*/[0-9]{2}$"
+        },
+        "result": { "$ref": "#/$defs/result" },
+        "effects": {
+          "description": "In canonical order (tests/golden/README.md).",
+          "type": "array",
+          "items": { "$ref": "#/$defs/effect" }
+        }
+      }
+    },
+    "result": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["type"],
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "success" },
+            "returned": { "$ref": "#/$defs/jsonObject" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["type", "errorType"],
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "error" },
+            "errorType": { "type": "string", "minLength": 1 }
+          }
+        }
+      ]
+    },
+    "effect": {
+      "oneOf": [
+        { "$ref": "#/$defs/objectPut" },
+        { "$ref": "#/$defs/messageSend" },
+        { "$ref": "#/$defs/eventPublish" },
+        { "$ref": "#/$defs/itemWrite" },
+        { "$ref": "#/$defs/itemQuery" },
+        { "$ref": "#/$defs/secretRead" },
+        { "$ref": "#/$defs/httpCall" },
+        { "$ref": "#/$defs/functionInvoke" },
+        { "$ref": "#/$defs/metricEmit" },
+        { "$ref": "#/$defs/logEntry" }
+      ]
+    },
+    "objectPut": {
+      "description": "Object written to a bucket (Azure parity: blob write).",
+      "type": "object",
+      "required": ["kind", "store", "key", "content"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "const": "object.put" },
+        "store": { "$ref": "#/$defs/bucket" },
+        "key": { "$ref": "#/$defs/logicalName" },
+        "contentType": { "type": "string" },
+        "content": { "$ref": "#/$defs/content" }
+      }
+    },
+    "messageSend": {
+      "description": "Message sent to a queue (Azure parity: Service Bus queue send).",
+      "type": "object",
+      "required": ["kind", "queue", "body"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "const": "message.send" },
+        "queue": { "$ref": "#/$defs/queue" },
+        "body": { "$ref": "#/$defs/jsonObject" },
+        "attributes": { "type": "object", "additionalProperties": { "type": "string" } }
+      }
+    },
+    "eventPublish": {
+      "description": "Event published to the status topic (Azure parity: Service Bus topic send).",
+      "type": "object",
+      "required": ["kind", "topic", "eventType", "attributes", "body"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "const": "event.publish" },
+        "topic": { "const": "bx-batch-status" },
+        "eventType": { "type": "string", "minLength": 1 },
+        "attributes": {
+          "type": "object",
+          "required": ["status"],
+          "properties": { "status": { "$ref": "#/$defs/batchStatus" } },
+          "additionalProperties": { "type": "string" }
+        },
+        "body": { "$ref": "#/$defs/jsonObject" }
+      }
+    },
+    "itemWrite": {
+      "description": "Table write, including conditional writes (Azure parity: Cosmos DB write with ETag or conditional create). A write the condition rejected is still an effect: outcome is condition-failed.",
+      "type": "object",
+      "required": ["kind", "table", "operation", "key", "outcome"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "const": "item.write" },
+        "table": { "$ref": "#/$defs/table" },
+        "operation": { "enum": ["put", "update", "batch-put"] },
+        "key": { "$ref": "#/$defs/jsonObject" },
+        "condition": {
+          "type": "object",
+          "required": ["type"],
+          "additionalProperties": false,
+          "properties": {
+            "type": { "enum": ["attribute_not_exists", "version_equals", "status_equals"] },
+            "expectedVersion": { "type": "integer", "minimum": 0 },
+            "expectedStatus": { "$ref": "#/$defs/batchStatus" }
+          }
+        },
+        "outcome": { "enum": ["applied", "condition-failed"] },
+        "attributes": { "$ref": "#/$defs/jsonObject" },
+        "items": { "type": "array", "items": { "$ref": "#/$defs/jsonObject" } },
+        "unprocessedRetryRounds": { "type": "integer", "minimum": 0 }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "operation": { "const": "batch-put" } }, "required": ["operation"] },
+          "then": { "required": ["items"] },
+          "else": { "required": ["attributes"] }
+        }
+      ]
+    },
+    "itemQuery": {
+      "description": "Table or index query, followed to the last page (Azure parity: Cosmos DB query with continuation tokens).",
+      "type": "object",
+      "required": ["kind", "table", "key", "pages", "itemCount"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "const": "item.query" },
+        "table": { "$ref": "#/$defs/table" },
+        "index": { "const": "status-index" },
+        "key": { "$ref": "#/$defs/jsonObject" },
+        "pages": { "type": "integer", "minimum": 1 },
+        "itemCount": { "type": "integer", "minimum": 0 },
+        "keys": { "type": "array", "items": { "$ref": "#/$defs/jsonObject" } }
+      }
+    },
+    "secretRead": {
+      "description": "Secret fetched from the secret store, one effect per real fetch, so a cache hit emits nothing (Azure parity: Key Vault read).",
+      "type": "object",
+      "required": ["kind", "secretId"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "const": "secret.read" },
+        "secretId": { "const": "bx/partner-api" }
+      }
+    },
+    "httpCall": {
+      "description": "Outbound call to the partner API; one effect per attempt.",
+      "type": "object",
+      "required": ["kind", "target", "method", "path", "timeoutMs", "attempt", "outcome"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "const": "http.call" },
+        "target": { "const": "partner-api" },
+        "method": { "enum": ["GET", "POST", "PUT"] },
+        "path": { "type": "string", "pattern": "^/\\S*$" },
+        "headers": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "idempotencyKey": { "$ref": "#/$defs/token" },
+            "contentType": { "type": "string" }
+          }
+        },
+        "body": { "$ref": "#/$defs/jsonObject" },
+        "timeoutMs": { "type": "integer", "minimum": 1 },
+        "attempt": { "type": "integer", "minimum": 1 },
+        "outcome": {
+          "oneOf": [
+            {
+              "type": "object",
+              "required": ["type", "status"],
+              "additionalProperties": false,
+              "properties": {
+                "type": { "const": "response" },
+                "status": { "type": "integer", "minimum": 100 }
+              }
+            },
+            {
+              "type": "object",
+              "required": ["type"],
+              "additionalProperties": false,
+              "properties": { "type": { "const": "timeout" } }
+            }
+          ]
+        }
+      }
+    },
+    "functionInvoke": {
+      "description": "Function-to-function call: Event is asynchronous, RequestResponse is synchronous (Azure parity: notify queue send, or the redesigned sync path).",
+      "type": "object",
+      "required": ["kind", "target", "invocationType", "payload"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "const": "function.invoke" },
+        "target": { "const": "bx-notify-sender" },
+        "invocationType": { "enum": ["Event", "RequestResponse"] },
+        "payload": { "$ref": "#/$defs/jsonObject" },
+        "response": { "$ref": "#/$defs/jsonObject" }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "invocationType": { "const": "RequestResponse" } }, "required": ["invocationType"] },
+          "then": { "required": ["response"] }
+        }
+      ]
+    },
+    "metricEmit": {
+      "description": "Embedded Metric Format metric (Azure parity: OpenTelemetry metric).",
+      "type": "object",
+      "required": ["kind", "namespace", "name", "unit", "value"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "const": "metric.emit" },
+        "namespace": { "type": "string", "minLength": 1 },
+        "name": { "type": "string", "minLength": 1 },
+        "unit": { "type": "string", "minLength": 1 },
+        "value": { "type": "number" },
+        "dimensions": { "type": "object", "additionalProperties": { "type": "string" } }
+      }
+    },
+    "logEntry": {
+      "description": "Structured log line (Azure parity: OpenTelemetry log record). Parity tests compare level and correlation; message is kept for review.",
+      "type": "object",
+      "required": ["kind", "level", "message"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "const": "log.entry" },
+        "level": { "enum": ["DEBUG", "INFO", "WARN", "ERROR"] },
+        "message": { "type": "string" },
+        "correlation": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": { "batchId": { "type": "string" } }
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "scenario": { "const": "happy-path" } }, "required": ["scenario"] },
+      "then": {
+        "properties": {
+          "functions": {
+            "required": [
+              "bx-intake-splitter",
+              "bx-record-validator",
+              "bx-status-publisher",
+              "bx-release-router",
+              "bx-notify-sender"
+            ],
+            "propertyNames": {
+              "enum": [
+                "bx-intake-splitter",
+                "bx-record-validator",
+                "bx-status-publisher",
+                "bx-release-router",
+                "bx-notify-sender"
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "scenario": { "const": "malformed-trailer" } }, "required": ["scenario"] },
+      "then": {
+        "properties": {
+          "functions": {
+            "required": ["bx-intake-splitter"],
+            "propertyNames": { "enum": ["bx-intake-splitter"] }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "scenario": { "const": "duplicate-delivery" } }, "required": ["scenario"] },
+      "then": {
+        "properties": {
+          "functions": {
+            "required": ["bx-intake-splitter", "bx-release-router"],
+            "propertyNames": { "enum": ["bx-intake-splitter", "bx-release-router"] }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "scenario": { "const": "poison-record" } }, "required": ["scenario"] },
+      "then": {
+        "properties": {
+          "functions": {
+            "required": ["bx-record-validator", "bx-status-publisher"],
+            "propertyNames": { "enum": ["bx-record-validator", "bx-status-publisher"] }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "scenario": { "const": "partner-timeout" } }, "required": ["scenario"] },
+      "then": {
+        "properties": {
+          "functions": {
+            "required": ["bx-notify-sender"],
+            "propertyNames": { "enum": ["bx-notify-sender"] }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "scenario": { "const": "stuck-batch" } }, "required": ["scenario"] },
+      "then": {
+        "properties": {
+          "functions": {
+            "required": ["bx-status-reconciler", "bx-notify-sender"],
+            "propertyNames": { "enum": ["bx-status-reconciler", "bx-notify-sender"] }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "scenario": { "const": "ttl-purge" } }, "required": ["scenario"] },
+      "then": {
+        "properties": {
+          "functions": {
+            "required": ["bx-status-publisher"],
+            "propertyNames": { "enum": ["bx-status-publisher"] }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "scenario": { "const": "concurrent-last-part" } }, "required": ["scenario"] },
+      "then": {
+        "properties": {
+          "functions": {
+            "required": ["bx-record-validator"],
+            "propertyNames": { "enum": ["bx-record-validator"] }
+          }
+        }
+      }
+    }
+  ]
+}
