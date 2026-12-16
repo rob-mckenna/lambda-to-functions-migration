@@ -163,7 +163,7 @@ Node.js built-ins only. Run from inside the repository: `node scripts/check-agno
 | `--participant-edition` | Scan everything, with no N-06 skips |
 | `--denylist-file <path>` | Read denylist terms from a file (also `LAB_DENYLIST_FILE`). The file must be outside the repository |
 | `--denylist-env <name>` | Read terms from another environment variable (default `LAB_DENYLIST`) |
-| `--require-denylist` | A missing denylist is an error (exit 2). The main repository's CI uses this; forks and the participant edition do not |
+| `--require-denylist` | A missing denylist is an error (exit 2). The main repository's trusted scan (#76) uses this; forks and the participant edition do not |
 | `--allowlist <path>` | Use another allowlist file (default `scripts/check-agnostic.allowlist.json`) |
 | `--commit-messages` | Also scan commit messages in the default range |
 | `--commit-range <a>..<b>` | Scan messages in an explicit two-dot range. Implies `--commit-messages` |
@@ -179,6 +179,14 @@ term into the repository.
 - With `--require-denylist` and no denylist: exit 2.
 - Denylist hits can never be allowlisted. Output never shows a term or the matched text, and a denylisted path is
   printed as `[redacted-path #n]`.
+
+#### Where the denylist scan runs in CI
+
+The `LAB_DENYLIST` secret is never given to a workflow that a pull request can edit, because that code could print
+it. `ci.yml` is controlled by the pull request, so it runs the generic rules only and the denylist rule is skipped
+there (with the warning described above). Until #76 lands, the only required check is `CI result`. #76 adds a trusted
+scan that `workflow_run` starts from `main`, where a pull request cannot change it, and that runs with
+`--require-denylist`.
 
 ### Commit messages
 
