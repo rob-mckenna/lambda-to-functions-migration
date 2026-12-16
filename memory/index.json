@@ -408,5 +408,15 @@
     "status": "active",
     "createdAt": "2026-12-16T18:53:59.679Z",
     "updatedAt": "2026-12-16T18:53:59.679Z"
+  },
+  {
+    "id": "22b20c1f-efd1-460b-b2ed-779566c4f935",
+    "class": "DECISION",
+    "loadGuidance": "ALWAYS",
+    "title": "M0 exit approved; M1 started",
+    "path": ".squad\\decisions\\inbox\\rob-mckenna-via-copilot-m0-exit-approved-m1-started-22b20c1f.md",
+    "status": "active",
+    "createdAt": "2026-12-16T21:17:02.794Z",
+    "updatedAt": "2026-12-16T21:17:02.794Z"
   }
 ]
