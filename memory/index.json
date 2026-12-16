@@ -368,5 +368,15 @@
     "status": "active",
     "createdAt": "2026-12-16T01:20:31.980Z",
     "updatedAt": "2026-12-16T01:20:31.980Z"
+  },
+  {
+    "id": "2cb568c2-fbfe-4eea-9bf7-3e96a8ef70f5",
+    "class": "DECISION",
+    "loadGuidance": "ALWAYS",
+    "title": "Q45 and Q46 revisers",
+    "path": ".squad\\decisions\\inbox\\rob-mckenna-via-copilot-q45-and-q46-revisers-2cb568c2.md",
+    "status": "active",
+    "createdAt": "2026-12-16T01:30:56.659Z",
+    "updatedAt": "2026-12-16T01:30:56.659Z"
   }
 ]
