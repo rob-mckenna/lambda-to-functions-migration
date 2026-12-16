@@ -1,0 +1,249 @@
+name: Denylist scan
+
+# Runs the customer-agnostic scan WITH the private LAB_DENYLIST secret and reports it as the commit status
+# `Denylist scan` (the required check). It is a separate workflow because a workflow that a pull request can edit
+# must never receive that secret.
+#
+# How a pull request reaches it
+#   1. denylist-trigger.yml runs on `pull_request` with no secrets and `permissions: {}`. It does nothing privileged.
+#   2. When that run completes, `workflow_run` starts THIS workflow. GitHub runs it from the default branch (main), so
+#      a pull request cannot change this file, the secret's exposure or the status it posts. `workflow_run` is not
+#      blocked by GitHub's default policy for `pull_request_target`, and it needs no repository setting.
+#   3. The commit to scan is `github.event.workflow_run.head_sha`, taken from the trusted event payload (the pull
+#      request cannot influence it). Pull request content is only ever data.
+#   `push` to main and the weekly `schedule` also run it directly: they only run trusted code from main, and they
+#   report the same status on the commit they scanned.
+#
+# Trust boundary
+#   * The scanner (scripts/check-agnostic and its allowlist) is checked out from main into `trusted/`. The commit to
+#     scan is checked out into `target/` and is only data: the scanner reads its files and commit messages. No
+#     script, action, config or package from `target/` is executed, installed or sourced, and no artifact from the
+#     triggering run is downloaded.
+#   * LAB_DENYLIST is passed to exactly one step, the scan. No step before it has the secret, nothing caches or
+#     uploads anything, the scanner never prints a term or matched text, and the checkouts keep no credentials.
+#   * The job that holds the secret has `contents: read` only. The jobs that write the status (`statuses: write`) have
+#     no checkout and never see the secret or any content from the pull request.
+#   * Only same-repository pull requests are scanned with the secret. Fork pull requests skip with a clear status
+#     description; a fork could otherwise probe the secret by pass or fail. The decision uses repository ids from the
+#     event payload, never a branch name, a title or any text the pull request controls.
+#   * The scan fails closed (`--require-denylist`): a missing or empty secret is an error, never a skip. The only
+#     skips are listed in the "Decide" step and are not decided by any repository variable.
+#
+# Fail closed
+#   * The status is `pending` as soon as the workflow starts and ends as `success` only when the scan ran clean (or
+#     was skipped by design, and then the description says so). Any error, timeout or cancellation ends as `failure`.
+#   * If this workflow never runs (for example the trigger workflow was removed or edited in a pull request, or a
+#     fork pull request is waiting for approval), no `Denylist scan` status exists, and a required status that is
+#     missing blocks the merge.
+#   * Merge queue (`merge_group`) is not covered: if it is ever enabled, add a trigger that scans the queue commit.
+#
+# Bootstrap: the scanner that runs is the one on main. A pull request that adds a flag or a rule to
+# scripts/check-agnostic only takes effect for this scan after it merges, and this workflow must not use a flag that
+# main does not have yet (the scanner exits 2 on an unknown flag, which fails the check). Land the scanner change
+# first, then the workflow change. An allowlist change follows the same order, because the allowlist is read from main.
+# `workflow_run` only starts from the workflow file on main, so a pull request that adds or edits this file cannot
+# exercise it; the first run is the push to main after it merges.
+
+on:
+  workflow_run:
+    workflows: [Denylist scan trigger]
+    types: [completed]
+  push:
+    branches: [main]
+  schedule:
+    - cron: '41 5 * * 1'
+
+permissions: {}
+
+env:
+  NODE_VERSION: '24.24.0'
+  # Repository that holds the LAB_DENYLIST secret. Copies of the repository (participant edition) do not.
+  CANONICAL_REPOSITORY: rob-mckenna/lambda-to-functions-migration
+  # The commit status that branch protection requires. Do not rename it without updating the required check.
+  STATUS_CONTEXT: Denylist scan
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # No checkout, no secret. Validates the event, posts `pending`, and decides whether the scan applies.
+  prepare:
+    name: Denylist scan (prepare)
+    # A `workflow_run` from anything but a pull request run (for example a branch that edits the trigger workflow to
+    # run on push) is not a pull request to scan, and no status is posted for it.
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.event == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      statuses: write
+    outputs:
+      scan: ${{ steps.decide.outputs.scan }}
+      reason: ${{ steps.decide.outputs.reason }}
+      sha: ${{ steps.decide.outputs.sha }}
+    steps:
+      # Event data reaches the script through env, never through ${{ }} inside run.
+      - name: Decide whether the denylist scan applies, and report pending
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REPOSITORY: ${{ github.repository }}
+          REPOSITORY_ID: ${{ github.repository_id }}
+          HEAD_REPOSITORY_ID: ${{ github.event.workflow_run.head_repository.id }}
+          TARGET_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+        run: |
+          # The secret is only ever used from code on the default branch.
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error title=Denylist scan::Unexpected ref $GITHUB_REF; this workflow only runs from main."
+            exit 1
+          fi
+          if ! [[ "$TARGET_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error title=Denylist scan::The commit to scan is not a full 40-character SHA."
+            exit 1
+          fi
+
+          gh api --method POST "repos/${REPOSITORY}/statuses/${TARGET_SHA}" --silent \
+            -f state=pending -f context="$STATUS_CONTEXT" \
+            -f description="The denylist scan is starting." \
+            -f target_url="${GITHUB_SERVER_URL}/${REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+
+          scan=true
+          reason=""
+          if [ "$REPOSITORY" != "$CANONICAL_REPOSITORY" ]; then
+            scan=false
+            reason="Skipped: this repository does not hold the LAB_DENYLIST secret."
+            echo "::warning title=Denylist scan skipped::$REPOSITORY is not $CANONICAL_REPOSITORY, which holds the LAB_DENYLIST secret."
+          elif [ "$EVENT_NAME" = "workflow_run" ] && [ "$HEAD_REPOSITORY_ID" != "$REPOSITORY_ID" ]; then
+            scan=false
+            reason="Skipped: fork pull request. The denylist scan runs when the change reaches main."
+            echo "::warning title=Denylist scan skipped::Pull requests from forks never receive the LAB_DENYLIST secret. The scan runs when the change reaches main."
+          fi
+          {
+            echo "scan=$scan"
+            echo "reason=$reason"
+            echo "sha=$TARGET_SHA"
+          } >> "$GITHUB_OUTPUT"
+
+  # The only job with the secret. `contents: read` and nothing else; it cannot write a status.
+  scan:
+    name: Denylist scan (run)
+    needs: prepare
+    if: needs.prepare.outputs.scan == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      # The default ref here is the tip of main (the default branch for `workflow_run`, `push` and `schedule`):
+      # trusted code only. Only the scanner and its allowlist are checked out.
+      - name: Check out the trusted scanner from main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: trusted
+          sparse-checkout: |
+            /scripts/check-agnostic
+            /scripts/check-agnostic.allowlist.json
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      # The content to scan, as data: the validated head commit of a same-repository pull request, or the pushed
+      # commit. No submodules, no LFS (the action's defaults), no credentials.
+      - name: Check out the content to scan (data only, full history for the commit-message scan)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ needs.prepare.outputs.sha }}
+          path: target
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Choose the commit range
+        id: range
+        working-directory: target
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          TARGET_SHA: ${{ needs.prepare.outputs.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          range=""
+          case "$EVENT_NAME" in
+            workflow_run)
+              range="origin/main..${TARGET_SHA}"
+              ;;
+            push)
+              if [[ "$PUSH_BEFORE" =~ ^0+$ ]] || ! git cat-file -e "${PUSH_BEFORE}^{commit}" 2>/dev/null; then
+                echo "::notice title=Denylist scan::The previous commit of this push is unknown (new branch or force push); commit messages are not scanned, files are."
+              else
+                range="${PUSH_BEFORE}..${TARGET_SHA}"
+              fi
+              ;;
+          esac
+          echo "range=$range" >> "$GITHUB_OUTPUT"
+          echo "commit range: ${range:-none}"
+
+      # The only step that sees LAB_DENYLIST. The scanner and its allowlist come from `trusted/`; the working
+      # directory `target/` is what gets scanned.
+      - name: Scan tracked files and commit messages with the denylist
+        working-directory: target
+        env:
+          LAB_DENYLIST: ${{ secrets.LAB_DENYLIST }}
+          RANGE: ${{ steps.range.outputs.range }}
+        run: |
+          args=(--require-denylist --allowlist "$GITHUB_WORKSPACE/trusted/scripts/check-agnostic.allowlist.json")
+          if [ -n "$RANGE" ]; then args+=(--commit-range "$RANGE"); fi
+          node "$GITHUB_WORKSPACE/trusted/scripts/check-agnostic" "${args[@]}"
+
+  # Posts the final status. `always()` makes it run after a failed, timed-out or cancelled scan, and it only ever
+  # reports `success` when `prepare` succeeded and the scan either succeeded or was skipped by design.
+  report:
+    name: Denylist scan (report)
+    needs: [prepare, scan]
+    if: always() && needs.prepare.result != 'skipped'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      statuses: write
+    steps:
+      - name: Post the final Denylist scan status
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          TARGET_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+          PREPARE_RESULT: ${{ needs.prepare.result }}
+          SCAN_APPLIES: ${{ needs.prepare.outputs.scan }}
+          SKIP_REASON: ${{ needs.prepare.outputs.reason }}
+          SCAN_RESULT: ${{ needs.scan.result }}
+        run: |
+          if ! [[ "$TARGET_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error title=Denylist scan::The commit to report on is not a full 40-character SHA."
+            exit 1
+          fi
+
+          state=failure
+          description="The denylist scan did not complete (prepare: ${PREPARE_RESULT}). See the workflow run."
+          if [ "$PREPARE_RESULT" = "success" ] && [ "$SCAN_APPLIES" = "false" ]; then
+            state=success
+            description="$SKIP_REASON"
+          elif [ "$PREPARE_RESULT" = "success" ] && [ "$SCAN_APPLIES" = "true" ]; then
+            if [ "$SCAN_RESULT" = "success" ]; then
+              state=success
+              description="No denylisted or customer-specific content found."
+            else
+              description="The denylist scan did not pass (scan: ${SCAN_RESULT}). See the workflow run."
+            fi
+          fi
+
+          echo "Denylist scan status: $state ($description)"
+          gh api --method POST "repos/${REPOSITORY}/statuses/${TARGET_SHA}" --silent \
+            -f state="$state" -f context="$STATUS_CONTEXT" \
+            -f description="$description" \
+            -f target_url="${GITHUB_SERVER_URL}/${REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          if [ "$state" != "success" ]; then
+            exit 1
+          fi

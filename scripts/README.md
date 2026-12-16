@@ -111,7 +111,7 @@ Node.js built-ins only. Run from inside the repository: `node scripts/check-agno
 | `--participant-edition` | Scan everything, with no N-06 skips |
 | `--denylist-file <path>` | Read denylist terms from a file (also `LAB_DENYLIST_FILE`). The file must be outside the repository |
 | `--denylist-env <name>` | Read terms from another environment variable (default `LAB_DENYLIST`) |
-| `--require-denylist` | A missing denylist is an error (exit 2). The main repository's trusted scan (#76) uses this; forks and the participant edition do not |
+| `--require-denylist` | A missing denylist is an error (exit 2). The main repository's CI uses this; forks and the participant edition do not |
 | `--allowlist <path>` | Use another allowlist file (default `scripts/check-agnostic.allowlist.json`) |
 | `--commit-messages` | Also scan commit messages in the default range |
 | `--commit-range <a>..<b>` | Scan messages in an explicit two-dot range. Implies `--commit-messages` |
@@ -130,11 +130,26 @@ term into the repository.
 
 #### Where the denylist scan runs in CI
 
-The `LAB_DENYLIST` secret is never given to a workflow that a pull request can edit, because that code could print
-it. `ci.yml` is controlled by the pull request, so it runs the generic rules only and the denylist rule is skipped
-there (with the warning described above). Until #76 lands, the only required check is `CI result`. #76 adds a trusted
-scan that `workflow_run` starts from `main`, where a pull request cannot change it, and that runs with
-`--require-denylist`.
+The `LAB_DENYLIST` secret is never given to a workflow that a pull request can edit. `ci.yml` runs the generic rules
+only. The denylist rule runs in `.github/workflows/denylist-scan.yml` and is reported as the commit status
+`Denylist scan`:
+
+1. `denylist-trigger.yml` runs on `pull_request` with no secrets and `permissions: {}`; it does nothing.
+2. Its completion starts `denylist-scan.yml` through `workflow_run`. GitHub runs that file from `main`, so a pull
+   request cannot change it. The commit to scan is `github.event.workflow_run.head_sha` from the trusted event.
+3. The scanner and its allowlist are checked out from `main` into `trusted/`; the pull request commit is checked out
+   into `target/` as data only (no credentials, no submodules, no LFS, nothing from it is executed). The scan runs
+   with `--require-denylist` and the secret is visible to that one step only.
+4. A separate job posts the status: `pending` at the start, `success` only when the scan ran clean, `failure` on any
+   error, timeout or cancellation. Fork pull requests are not scanned with the secret; the status is `success` with
+   the description "Skipped: fork pull request" and the scan runs when the change reaches `main`.
+5. Pushes to `main` and the weekly schedule run the same workflow directly and post the same status on that commit.
+
+If step 2 never happens (the trigger workflow was removed, or a fork run is waiting for approval), no `Denylist scan`
+status exists and a required status that is missing blocks the merge.
+
+`workflow_run` starts only from the workflow file on `main`, so a pull request that changes `denylist-scan.yml` is not
+exercised by its own scan. Land scanner and workflow changes in separate pull requests, scanner first.
 
 ### Commit messages
 
