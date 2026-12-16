@@ -2,13 +2,22 @@
 'use strict';
 
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
 const FIXED_DATE = '2024-01-01T00:00:00Z';
 const RELEASE_TAG_REGEX = /^v\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/;
 const OPTIONAL_BRANCHES = ['solution', 'checkpoint/module-2', 'checkpoint/module-3', 'checkpoint/module-4', 'checkpoint/module-5'];
-const EXCLUDED_PREFIXES = ['.squad/', '.copilot/', '.github/hooks/', 'docs/build/'];
+const EXCLUDED_PREFIXES = [
+  '.squad/',
+  '.copilot/',
+  '.github/hooks/',
+  'docs/build/',
+  'tests/hooks/',
+  'scripts/build-participant-edition',
+  'tests/scripts/build-participant-edition.',
+];
 const EXCLUDED_EXACT = new Set([
   'SQUAD_BOOTSTRAP.md',
   'KICKOFF_PROMPT.md',
@@ -16,14 +25,39 @@ const EXCLUDED_EXACT = new Set([
   '.github/workflows/sync-squad-labels.yml',
 ]);
 const SQUAD_WORKFLOW_REGEX = /^\.github\/workflows\/squad-.*\.ya?ml$/i;
+// Local-only and secret-bearing material must never ship, even if it was committed by mistake.
+const LOCAL_ONLY_SEGMENT_REGEX = /^(?:\.squad.*|\.aws|\.azure|\.terraform|\.git-credentials|\.npmrc|\.terraformrc|terraform\.rc|tfplan|plan\.out|crash(?:\.[^/]*)?\.log|local\.settings\.json|devcontainer\.local\.json|[^/]*\.local\.json|\.env|\.env\.(?!example$|sample$|template$)[^/]*|[^/]*\.(?:pem|key|pfx|p12|jks|keystore|crt|cer|tfstate|tfplan|plan|tfvars|tfvars\.json)|[^/]*\.tfstate\..*)$/i;
+const LOCAL_ONLY_EXACT = new Set(['settings.xml', '.mvn/settings.xml']);
+const EXTRA_CA_PREFIX = '.devcontainer/extra-ca/';
+const EXTRA_CA_KEPT = new Set(['.gitkeep', 'README.md']);
+const MARKER_CANDIDATE_REGEX = /<!--.*maintainer-only|maintainer-only\s*:/i;
+const MARKER_START_REGEX = /^<!--\s*maintainer-only:start\s*-->$/i;
+const MARKER_END_REGEX = /^<!--\s*maintainer-only:end\s*-->$/i;
+const SQUAD_TOOLING_MCP_SERVERS = ['squad_state', 'terraform'];
+const PARTICIPANT_MCP_SERVERS = new Set(['mslearn']);
+const OUTPUT_MARKER_NAME = '.participant-edition-builder';
+const OUTPUT_MARKER_CONTENT = 'created by scripts/build-participant-edition; safe to replace with --force\n';
+const OUTPUT_KNOWN_ENTRIES = new Set([
+  OUTPUT_MARKER_NAME,
+  '.build-work',
+  'HEAD',
+  'config',
+  'description',
+  'hooks',
+  'info',
+  'objects',
+  'refs',
+  'branches',
+  'packed-refs',
+  'logs',
+]);
 const ROOT_GITATTRIBUTES = `# Line endings: LF in every working copy on every OS; CRLF only for Windows batch files
 * text=auto eol=lf
 *.[cC][mM][dD] text eol=crlf
 *.[bB][aA][tT] text eol=crlf
 `;
-const PARTICIPANT_FACING_PATH_REGEX = /^(README\.md|docs\/|\.github\/)/;
-const SQUAD_REFERENCE_REGEX = /\bsquad\b|(?:^|[\\/])\.squad(?:[\\/]|$)/i;
-const EMPTY_BUFFER = Buffer.alloc(0);
+const SQUAD_REFERENCE_REGEX = /squad/i;
+const MAX_REPORTED_MATCHES = 20;
 
 function usage() {
   return [
@@ -124,10 +158,17 @@ function resolveBranch(repoPath, branchName) {
   return null;
 }
 
+function isLocalOnlyPath(relativePath) {
+  if (LOCAL_ONLY_EXACT.has(relativePath)) return true;
+  if (relativePath.startsWith(EXTRA_CA_PREFIX)) return !EXTRA_CA_KEPT.has(relativePath.slice(EXTRA_CA_PREFIX.length));
+  return relativePath.split('/').some((segment) => LOCAL_ONLY_SEGMENT_REGEX.test(segment));
+}
+
 function isExcludedPath(relativePath) {
   if (EXCLUDED_EXACT.has(relativePath)) return true;
   if (EXCLUDED_PREFIXES.some((prefix) => relativePath.startsWith(prefix))) return true;
   if (SQUAD_WORKFLOW_REGEX.test(relativePath)) return true;
+  if (isLocalOnlyPath(relativePath)) return true;
   if (relativePath.startsWith('.github/skills/')) {
     return !relativePath.startsWith('.github/skills/functions-migration-standards/');
   }
@@ -135,9 +176,38 @@ function isExcludedPath(relativePath) {
   return false;
 }
 
-function stripMaintainerOnlyBlocks(text) {
-  const stripped = text.replace(/\n?<!--\s*maintainer-only:start\s*-->[\s\S]*?<!--\s*maintainer-only:end\s*-->\n?/gi, '\n');
-  return normalizeText(stripped);
+function stripMaintainerOnlyBlocks(text, label = 'input') {
+  const lines = text.split(/(?<=\n)/);
+  const kept = [];
+  let openLine = 0;
+  let justClosed = false;
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index];
+    const lineNumber = index + 1;
+    if (!MARKER_CANDIDATE_REGEX.test(line)) {
+      if (openLine === 0) {
+        const redundantBlank = justClosed && line.trim() === '' && kept.length > 0 && kept[kept.length - 1].trim() === '';
+        if (!redundantBlank) kept.push(line);
+        justClosed = false;
+      }
+      continue;
+    }
+    const trimmed = line.trim();
+    if (MARKER_START_REGEX.test(trimmed)) {
+      if (openLine !== 0) {
+        throw new Error(`Nested maintainer-only start marker at ${label}:${lineNumber} (block opened at line ${openLine})`);
+      }
+      openLine = lineNumber;
+    } else if (MARKER_END_REGEX.test(trimmed)) {
+      if (openLine === 0) throw new Error(`Maintainer-only end marker without a start marker at ${label}:${lineNumber}`);
+      openLine = 0;
+      justClosed = true;
+    } else {
+      throw new Error(`Malformed maintainer-only marker at ${label}:${lineNumber}: markers must be exact start/end comments alone on their own line`);
+    }
+  }
+  if (openLine !== 0) throw new Error(`Maintainer-only start marker at ${label}:${openLine} has no end marker`);
+  return kept.join('');
 }
 
 function stripSquadLines(text) {
@@ -171,8 +241,17 @@ function transformJson(pathname, rawBuffer) {
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return rawBuffer;
   if (pathname === '.mcp.json') {
-    if (parsed.mcpServers && typeof parsed.mcpServers === 'object' && !Array.isArray(parsed.mcpServers)) {
-      delete parsed.mcpServers.squad_state;
+    if (parsed.mcpServers !== undefined) {
+      if (!parsed.mcpServers || typeof parsed.mcpServers !== 'object' || Array.isArray(parsed.mcpServers)) {
+        throw new Error('.mcp.json: "mcpServers" must be an object');
+      }
+      for (const name of SQUAD_TOOLING_MCP_SERVERS) delete parsed.mcpServers[name];
+      const unexpected = Object.keys(parsed.mcpServers).filter((name) => !PARTICIPANT_MCP_SERVERS.has(name));
+      if (unexpected.length > 0) {
+        throw new Error(
+          `.mcp.json: MCP server(s) not allowed in the participant edition: ${unexpected.join(', ')} (allowed: ${[...PARTICIPANT_MCP_SERVERS].join(', ')})`,
+        );
+      }
     }
   }
   if (pathname === '.vscode/settings.json') {
@@ -189,10 +268,18 @@ function transformJson(pathname, rawBuffer) {
 }
 
 function transformFile(pathname, rawBuffer) {
-  if (pathname === 'README.md') return Buffer.from(stripMaintainerOnlyBlocks(rawBuffer.toString('utf8')), 'utf8');
-  if (pathname === '.gitignore' || pathname === '.gitattributes') return Buffer.from(stripSquadLines(rawBuffer.toString('utf8')), 'utf8');
-  if (pathname === '.mcp.json' || pathname === '.vscode/settings.json') return transformJson(pathname, rawBuffer);
-  return rawBuffer;
+  let buffer = rawBuffer;
+  const isText = !rawBuffer.includes(0);
+  if (isText) {
+    const text = rawBuffer.toString('utf8');
+    if (text.split(/\r?\n/).some((line) => MARKER_CANDIDATE_REGEX.test(line))) {
+      buffer = Buffer.from(stripMaintainerOnlyBlocks(text, pathname), 'utf8');
+    }
+  }
+  if (pathname === 'README.md') return Buffer.from(normalizeText(buffer.toString('utf8')), 'utf8');
+  if (pathname === '.gitignore' || pathname === '.gitattributes') return Buffer.from(stripSquadLines(buffer.toString('utf8')), 'utf8');
+  if (pathname === '.mcp.json' || pathname === '.vscode/settings.json') return transformJson(pathname, buffer);
+  return buffer;
 }
 
 function assertSafeRelativePath(relativePath) {
@@ -258,6 +345,19 @@ function writeSnapshot(workTreePath, fileMap) {
   }
 }
 
+// Tracked files that the snapshot's own ignore rules cover are local-only by policy; drop them
+// explicitly instead of letting `git add` skip them silently.
+function removeIgnoredFiles(workTreePath, fileMap) {
+  const listing = runGit(workTreePath, ['ls-files', '--others', '--ignored', '--exclude-standard', '-z'], { encoding: null });
+  const ignored = listing.stdout.toString('utf8').split('\0').filter(Boolean).sort();
+  for (const relativePath of ignored) {
+    assertSafeRelativePath(relativePath);
+    fs.rmSync(safeJoinUnderRoot(workTreePath, relativePath));
+    fileMap.delete(relativePath);
+  }
+  return ignored;
+}
+
 function parseTreeEntries(rawBuffer) {
   const text = rawBuffer.toString('utf8');
   const entries = [];
@@ -319,40 +419,45 @@ function commitWithFixedMetadata(workRepoPath, message) {
   return gitOutput(workRepoPath, ['rev-parse', 'HEAD']).trim();
 }
 
-function readUtf8FileSafely(filePath) {
-  const content = fs.readFileSync(filePath);
-  if (content.includes(0)) return '';
-  return content.toString('utf8');
-}
-
 function runCheckAgnostic(repositoryPath, branchName) {
   const checkerPath = path.join(repositoryPath, 'scripts', 'check-agnostic');
   if (!fs.existsSync(checkerPath)) throw new Error(`Branch ${branchName} is missing scripts/check-agnostic`);
   runCommand(process.execPath, ['scripts/check-agnostic', '--participant-edition'], { cwd: repositoryPath });
 }
 
-function runParticipantFacingSquadCheck(repositoryPath, branchName) {
-  const trackedFiles = runGit(repositoryPath, ['ls-files']).stdout
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean);
-  const matches = [];
-  for (const relativePath of trackedFiles) {
-    if (!PARTICIPANT_FACING_PATH_REGEX.test(relativePath)) continue;
-    const text = readUtf8FileSafely(path.join(repositoryPath, ...relativePath.split('/')));
-    if (!text) continue;
-    if (SQUAD_REFERENCE_REGEX.test(text)) {
-      matches.push(relativePath);
-    }
+function summarizeMatches(matches) {
+  const shown = matches.slice(0, MAX_REPORTED_MATCHES).join(', ');
+  return matches.length > MAX_REPORTED_MATCHES ? `${shown}, … (${matches.length} total)` : shown;
+}
+
+// §10: `git ls-tree -r --name-only <ref> | grep -i squad` and `git grep -il squad <ref>` must both print nothing.
+function runWholeOutputSquadCheck(bareRepoPath, ref) {
+  const pathListing = bareGitOutput(bareRepoPath, ['ls-tree', '-r', '--name-only', '-z', ref]);
+  const pathMatches = pathListing.split('\0').filter((entry) => entry && SQUAD_REFERENCE_REGEX.test(entry));
+
+  const grep = spawnSync('git', ['--git-dir', bareRepoPath, 'grep', '-ilF', '-z', 'squad', ref, '--'], {
+    encoding: 'utf8',
+    maxBuffer: 1024 * 1024 * 32,
+  });
+  if (grep.error) throw grep.error;
+  if (grep.status !== 0 && grep.status !== 1) {
+    throw new Error(`git grep failed for ${ref}: ${`${grep.stdout || ''}${grep.stderr || ''}`.trim()}`);
   }
-  if (matches.length > 0) {
-    throw new Error(
-      `Participant-facing reference check failed for branch ${branchName}: found Squad references in ${matches.join(', ')}`,
-    );
+  const prefix = `${ref}:`;
+  const contentMatches = (grep.stdout || '')
+    .split('\0')
+    .filter(Boolean)
+    .map((entry) => (entry.startsWith(prefix) ? entry.slice(prefix.length) : entry));
+
+  if (pathMatches.length > 0 || contentMatches.length > 0) {
+    const details = [];
+    if (pathMatches.length > 0) details.push(`paths: ${summarizeMatches(pathMatches)}`);
+    if (contentMatches.length > 0) details.push(`content: ${summarizeMatches(contentMatches)}`);
+    throw new Error(`Squad reference check failed for ${ref}: found case-insensitive "squad" matches in ${details.join('; ')}`);
   }
 }
 
-function runReleaseChecks(bareRepoPath, workingRepoPath, branches) {
+function runReleaseChecks(bareRepoPath, workingRepoPath, branches, releaseTags) {
   const refs = runBareGit(bareRepoPath, ['show-ref', '--heads', '--tags']).stdout
     .split(/\r?\n/)
     .filter(Boolean)
@@ -376,18 +481,94 @@ function runReleaseChecks(bareRepoPath, workingRepoPath, branches) {
   if (noteRefs.length > 0) throw new Error(`Release check failed: notes refs found (${noteRefs.join(', ')})`);
 
   for (const branch of branches) {
+    runWholeOutputSquadCheck(bareRepoPath, `refs/heads/${branch.branchName}`);
     runGit(workingRepoPath, ['checkout', '--quiet', branch.branchName]);
-    runParticipantFacingSquadCheck(workingRepoPath, branch.branchName);
     runCheckAgnostic(workingRepoPath, branch.branchName);
+  }
+  for (const tagName of releaseTags) runWholeOutputSquadCheck(bareRepoPath, `refs/tags/${tagName}`);
+}
+
+function isSameOrInside(candidate, parent) {
+  const relative = path.relative(path.resolve(parent), path.resolve(candidate));
+  return relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
+}
+
+// Resolves symlinks and 8.3 short names on the part of the path that exists.
+function realPathOf(value) {
+  let current = path.resolve(value);
+  const remainder = [];
+  for (;;) {
+    try {
+      return path.join(fs.realpathSync.native(current), ...remainder.reverse());
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+      const parent = path.dirname(current);
+      if (parent === current) return path.resolve(value);
+      remainder.push(path.basename(current));
+      current = parent;
+    }
   }
 }
 
-function ensureOutputDirectory(outputPath, force) {
-  if (fs.existsSync(outputPath)) {
+function assertSafeOutputPath(outputPath, sourcePath) {
+  const output = realPathOf(outputPath);
+  if (path.parse(output).root === output) throw new Error(`Refusing to use a filesystem root as the output path: ${output}`);
+  const sourceRoot = realPathOf(gitOutput(sourcePath, ['rev-parse', '--show-toplevel']).trim());
+  const protectedPaths = [
+    ['the source repository', sourceRoot],
+    ['the source path', realPathOf(sourcePath)],
+    ['your home folder', realPathOf(os.homedir())],
+    ['the temp folder', realPathOf(os.tmpdir())],
+  ];
+  for (const [description, protectedPath] of protectedPaths) {
+    if (isSameOrInside(protectedPath, output)) {
+      throw new Error(`Refusing to use ${output} as the output path: it is, or contains, ${description} (${protectedPath})`);
+    }
+  }
+  if (isSameOrInside(output, sourceRoot)) {
+    throw new Error(`Refusing to use ${output} as the output path: it is inside the source repository (${sourceRoot})`);
+  }
+}
+
+// Only a directory this tool created (marker file, known bare-repo entries only) may be removed.
+function removeBuilderOutput(outputPath) {
+  const stats = fs.lstatSync(outputPath);
+  if (stats.isSymbolicLink() || !stats.isDirectory()) {
+    throw new Error(`Refusing to remove ${outputPath}: it is not a plain directory`);
+  }
+  const entries = fs.readdirSync(outputPath);
+  if (entries.length === 0) return;
+  const markerPath = path.join(outputPath, OUTPUT_MARKER_NAME);
+  if (!entries.includes(OUTPUT_MARKER_NAME) || fs.readFileSync(markerPath, 'utf8') !== OUTPUT_MARKER_CONTENT) {
+    throw new Error(
+      `Refusing to remove ${outputPath}: it is not empty and was not created by build-participant-edition (missing ${OUTPUT_MARKER_NAME} marker)`,
+    );
+  }
+  const unknown = entries.filter((entry) => !OUTPUT_KNOWN_ENTRIES.has(entry));
+  if (unknown.length > 0) {
+    throw new Error(`Refusing to remove ${outputPath}: it contains entries the builder does not create (${unknown.join(', ')})`);
+  }
+  fs.rmSync(outputPath, { recursive: true, force: true });
+}
+
+function ensureOutputDirectory(outputPath, sourcePath, force) {
+  assertSafeOutputPath(outputPath, sourcePath);
+  if (fs.existsSync(outputPath) || isDanglingSymlink(outputPath)) {
     if (!force) throw new Error(`Output path already exists: ${outputPath} (pass --force to replace it)`);
-    fs.rmSync(outputPath, { recursive: true, force: true });
+    removeBuilderOutput(outputPath);
+  } else {
+    fs.mkdirSync(path.dirname(outputPath), { recursive: true });
   }
   fs.mkdirSync(outputPath, { recursive: true });
+  fs.writeFileSync(path.join(outputPath, OUTPUT_MARKER_NAME), OUTPUT_MARKER_CONTENT);
+}
+
+function isDanglingSymlink(value) {
+  try {
+    return fs.lstatSync(value).isSymbolicLink();
+  } catch {
+    return false;
+  }
 }
 
 function buildParticipantEdition(config) {
@@ -401,14 +582,29 @@ function buildParticipantEdition(config) {
   const branchRefs = [mainRef, ...optionalRefs];
 
   const releaseTags = listRefs(sourceRepoPath, 'tags').filter((tag) => RELEASE_TAG_REGEX.test(tag));
-  ensureOutputDirectory(outputRepoPath, config.force);
+  ensureOutputDirectory(outputRepoPath, sourceRepoPath, config.force);
+  try {
+    return buildIntoOutput({ sourceRepoPath, outputRepoPath, mainRef, branchRefs, releaseTags, skipReleaseCheck: config.skipReleaseCheck });
+  } catch (error) {
+    // Fail closed: a build that did not pass its checks must not be left behind for someone to publish.
+    try {
+      removeBuilderOutput(outputRepoPath);
+    } catch (cleanupError) {
+      error.message += `\n(could not remove the failed output: ${cleanupError.message})`;
+    }
+    throw error;
+  }
+}
+
+function buildIntoOutput({ sourceRepoPath, outputRepoPath, mainRef, branchRefs, releaseTags, skipReleaseCheck }) {
   runCommand('git', ['init', '--quiet', '--bare', outputRepoPath], { cwd: sourceRepoPath });
 
   const workRepoPath = path.join(outputRepoPath, '.build-work');
   fs.mkdirSync(workRepoPath, { recursive: true });
-  runCommand('git', ['init', '--quiet', '--initial-branch=build-main', workRepoPath], { cwd: sourceRepoPath });
+  runCommand('git', ['init', '--quiet', '--template=', '--initial-branch=build-main', workRepoPath], { cwd: sourceRepoPath });
   runGit(workRepoPath, ['config', 'user.name', 'Participant Edition Builder']);
   runGit(workRepoPath, ['config', 'user.email', 'builder@example.com']);
+  runGit(workRepoPath, ['config', 'core.excludesFile', '']);
   runGit(workRepoPath, ['remote', 'add', 'participant-output', outputRepoPath]);
 
   const mainSnapshot = buildSnapshotForSourceCommit(sourceRepoPath, mainRef.sourceCommit, {
@@ -426,9 +622,17 @@ function buildParticipantEdition(config) {
     runGit(workRepoPath, ['checkout', '--quiet', '--detach', rootCommit]);
     const snapshot = buildSnapshotForSourceCommit(sourceRepoPath, sourceCommit, { rootGitattributesBuffer });
     writeSnapshot(workRepoPath, snapshot.files);
+    const ignoredFiles = removeIgnoredFiles(workRepoPath, snapshot.files);
     const commit = commitWithFixedMetadata(workRepoPath, `Participant edition snapshot (${label})`);
     builtCommits.set(sourceCommit, commit);
-    buildSummaries.push({ label, sourceCommit, outputCommit: commit, sourceFiles: snapshot.sourceFileCount, outputFiles: snapshot.files.size });
+    buildSummaries.push({
+      label,
+      sourceCommit,
+      outputCommit: commit,
+      sourceFiles: snapshot.sourceFileCount,
+      outputFiles: snapshot.files.size,
+      ignoredFiles,
+    });
     return commit;
   }
 
@@ -451,7 +655,7 @@ function buildParticipantEdition(config) {
   ];
   runGit(workRepoPath, ['push', '--quiet', '--force', 'participant-output', ...pushRefs]);
 
-  if (!config.skipReleaseCheck) runReleaseChecks(outputRepoPath, workRepoPath, builtBranches);
+  if (!skipReleaseCheck) runReleaseChecks(outputRepoPath, workRepoPath, builtBranches, releaseTags);
   fs.rmSync(workRepoPath, { recursive: true, force: true });
 
   const inputMainFileCount = parseTreeEntries(gitOutput(sourceRepoPath, ['ls-tree', '-r', '-z', mainRef.sourceCommit], { encoding: null })).length;
@@ -481,6 +685,11 @@ function main(argv = process.argv.slice(2), io = { out: console.log, err: consol
     io.out(`Branches: ${result.builtBranches.join(', ')}`);
     io.out(`Release tags: ${result.releaseTags.length === 0 ? '(none)' : result.releaseTags.join(', ')}`);
     io.out(`Main file count: ${result.inputMainFileCount} in -> ${result.outputMainFileCount} out`);
+    for (const summary of result.summaries) {
+      if (summary.ignoredFiles.length > 0) {
+        io.out(`Dropped ${summary.ignoredFiles.length} tracked file(s) covered by ignore rules in ${summary.label}: ${summarizeMatches(summary.ignoredFiles)}`);
+      }
+    }
     return 0;
   } catch (error) {
     io.err(`build-participant-edition: ${error.message}`);
@@ -491,6 +700,7 @@ function main(argv = process.argv.slice(2), io = { out: console.log, err: consol
 if (require.main === module) process.exitCode = main();
 
 module.exports = {
+  assertSafeOutputPath,
   buildParticipantEdition,
   isExcludedPath,
   main,

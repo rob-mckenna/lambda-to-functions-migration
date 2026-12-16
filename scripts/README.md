@@ -21,17 +21,37 @@ node scripts/build-participant-edition --output <absolute-path-to-bare-repo>
 ### What it does
 
 - Builds a **fresh-history** participant repository at the output path (`git init --bare`), never pushing anywhere.
+  It reads only committed git objects (`git ls-tree` and `git cat-file`), never the working tree, so untracked files,
+  `.git` metadata and local hooks are never copied.
 - Keeps only the allowed branches when they exist (`main` required; `solution` and `checkpoint/module-2..5` optional).
 - Keeps only release tags matching `v<semver>`.
 - Removes the participant-edition exclusions from §10 (including `.squad/`, Squad workflows/skills/agent, `.copilot/`,
-  `docs/build/`, `SQUAD_BOOTSTRAP.md`, `KICKOFF_PROMPT.md`, and `.github/hooks/`).
-- Strips maintainer-only blocks from `README.md` (`<!-- maintainer-only:start -->` … `<!-- maintainer-only:end -->`).
-- Strips Squad lines/settings from `.gitignore`, `.gitattributes`, `.mcp.json`, and `.vscode/settings.json`
-  (deletes `settings.json` if it becomes empty).
+  `docs/build/`, `SQUAD_BOOTSTRAP.md`, `KICKOFF_PROMPT.md`, and `.github/hooks/`), the maintainer-only
+  `tests/hooks/` and the builder itself (`scripts/build-participant-edition` and its test).
+- Drops local-only and secret-bearing files even when they were committed by mistake: `.env` and `.env.*` (except
+  `.env.example`, `.env.sample` and `.env.template`), key and certificate files (`*.pem`, `*.key`, `*.pfx`, `*.p12`,
+  `*.jks`, `*.keystore`, `*.crt`, `*.cer`), `.devcontainer/extra-ca/` (except `.gitkeep` and `README.md`),
+  `*.local.json`, `local.settings.json`, Terraform state, plan and variable files (`*.tfvars.example` stays), `.npmrc`,
+  `settings.xml`, `.aws/`, `.azure/` and `.terraform/`. It also drops any tracked file that the snapshot's own
+  `.gitignore` rules cover and lists the dropped paths in its output.
+- Strips every maintainer-only block, in every text file, between the start and end HTML comment markers shown in the
+  root `README.md` skeleton. Each marker must be alone on its own line. A nested, unmatched,
+  inline or misspelled marker **fails the build**; nothing is silently truncated or leaked.
+- Strips Squad lines/settings from `.gitignore`, `.gitattributes` and `.vscode/settings.json` (deletes `settings.json`
+  if it becomes empty). In `.mcp.json` it removes the `squad_state` and `terraform` entries and **fails the build** if
+  any other server than `mslearn` remains.
 - Rejects symlinks and submodules, and refuses writes outside the output directory.
-- Runs release checks unless `--skip-release-check` is set:
-  - participant-facing files contain no `Squad` references;
+- Runs release checks unless `--skip-release-check` is set. Any failure fails the build and removes the output:
+  - on every published branch and release tag, no path and no file content contains `squad` (case-insensitive), the
+    §10 `ls-tree | grep -i squad` and `git grep -il squad` checks across the **whole** output;
   - `node scripts/check-agnostic --participant-edition` passes for every published branch.
+
+### Output safety
+
+`--output` must not be a filesystem root, your home or temp folder, the source repository, a folder containing it or
+anything inside it (use a sibling path). The builder writes a `.participant-edition-builder` marker into every output
+it creates. `--force` replaces an existing output only if it is empty or carries that marker and holds nothing but
+bare-repository entries; any other non-empty folder is refused and left untouched.
 
 ### Options
 
@@ -39,7 +59,7 @@ node scripts/build-participant-edition --output <absolute-path-to-bare-repo>
 |---|---|
 | `--source <path>` | Source repository path (default current directory) |
 | `--output <path>` | Absolute path for the output bare repository (required) |
-| `--force` | Remove the output path first if it exists |
+| `--force` | Replace an existing output the builder created (see [Output safety](#output-safety)) |
 | `--skip-release-check` | Build only; skip post-build release checks |
 
 ## Documentation quality checks
