@@ -74,3 +74,4 @@
 {"timestamp":"2026-12-16T21:17:21.014Z","action":"write","id":"22b20c1f-efd1-460b-b2ed-779566c4f935","class":"DECISION","title":"M0 exit approved; M1 started","path":".squad\\decisions\\inbox\\rob-mckenna-via-copilot-m0-exit-approved-m1-started-22b20c1f.md","reason":"Content is allowed for governed local memory","actor":"Rob McKenna (via Copilot)","provider":"local"}
 {"timestamp":"2026-12-16T21:23:02.935Z","action":"search","reason":"Search returned 0 result(s)"}
 {"timestamp":"2026-12-16T21:23:19.370Z","action":"search","reason":"Search returned 0 result(s)"}
+{"timestamp":"2026-12-16T21:53:22.768Z","action":"write","id":"de6fc931-0295-4490-b3e7-5b25593cd133","class":"DECISION","title":"Complexity rubric scoring model (#33)","path":".squad\\decisions\\inbox\\lab-author-complexity-rubric-scoring-model-33-de6fc931.md","reason":"Content is allowed for governed local memory","actor":"lab-author","provider":"local"}
