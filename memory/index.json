@@ -378,5 +378,15 @@
     "status": "active",
     "createdAt": "2026-12-16T01:30:56.659Z",
     "updatedAt": "2026-12-16T01:30:56.659Z"
+  },
+  {
+    "id": "779db06f-3aab-497f-bb98-8d021c82e45b",
+    "class": "DECISION",
+    "loadGuidance": "ALWAYS",
+    "title": "M0 priority reset",
+    "path": ".squad\\decisions\\inbox\\rob-mckenna-via-copilot-m0-priority-reset-779db06f.md",
+    "status": "active",
+    "createdAt": "2026-12-16T01:59:48.263Z",
+    "updatedAt": "2026-12-16T01:59:48.263Z"
   }
 ]
