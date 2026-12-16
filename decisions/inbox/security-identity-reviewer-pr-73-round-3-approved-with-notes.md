@@ -1,0 +1,5 @@
+### 2026-12-16T01-54-20: PR #73 round 3 approved with notes
+**By:** security-identity-reviewer
+**What:** PR #73 round 3 approved with notes
+**References:** PR #73, issue #4, SQUAD_BOOTSTRAP.md §2 guardrail 12, SQUAD_BOOTSTRAP.md §14
+**Why:** Round-3 security verdict is APPROVE WITH NOTES. Both round-2 findings are closed: the concrete public Terraform Registry link is removed/policy-gated through approved mirrors, and SQUAD_BOOTSTRAP §14 now defines Terraform MCP as local opt-in rather than committed workspace configuration. `.mcp.json` matches main and no new blocking issue was found. Follow-ups: clarify whether guardrail 12 excludes informational public-registry citations, and document that Terraform MCP registry tools still require policy-approved runtime egress to registry.terraform.io even when the image comes from an approved container registry.
