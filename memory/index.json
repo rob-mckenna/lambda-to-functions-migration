@@ -438,5 +438,15 @@
     "status": "active",
     "createdAt": "2026-12-16T22:38:16.038Z",
     "updatedAt": "2026-12-16T22:38:16.038Z"
+  },
+  {
+    "id": "644c7454-4d59-479d-b11d-0359ef1fb19d",
+    "class": "DECISION",
+    "loadGuidance": "ALWAYS",
+    "title": "Rubric keeps Simple+ with a gloss",
+    "path": ".squad\\decisions\\inbox\\rob-mckenna-via-copilot-rubric-keeps-simple-with-a-gloss-644c7454.md",
+    "status": "active",
+    "createdAt": "2026-12-16T23:04:25.659Z",
+    "updatedAt": "2026-12-16T23:04:25.659Z"
   }
 ]
