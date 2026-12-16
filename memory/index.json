@@ -358,5 +358,15 @@
     "status": "active",
     "createdAt": "2026-12-15T22:38:18.018Z",
     "updatedAt": "2026-12-15T22:38:18.018Z"
+  },
+  {
+    "id": "12cae8bb-774f-4c11-8cb5-4de299e6ab70",
+    "class": "DECISION",
+    "loadGuidance": "ALWAYS",
+    "title": "PR #73 round 2 Fix all; PR #75 Fix all",
+    "path": ".squad\\decisions\\inbox\\rob-mckenna-via-copilot-pr-73-round-2-fix-all-pr-75-fix-all-12cae8bb.md",
+    "status": "active",
+    "createdAt": "2026-12-16T01:20:31.980Z",
+    "updatedAt": "2026-12-16T01:20:31.980Z"
   }
 ]
