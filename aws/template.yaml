@@ -1,0 +1,930 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >-
+  Synthetic Batch Exchange estate (prefix bx): six Lambda functions, three buckets, queues, a topic, two tables,
+  a placeholder secret and an hourly schedule. Source estate for the Lambda-to-Azure-Functions migration lab.
+  Never deployed by the lab; validated offline.
+
+# Authoring rules for this file (tests/scripts/template-assertions.test.mjs parses it without a YAML library):
+# block-style maps and lists, no anchors, no multi-line flow collections, no `|` literal blocks (`>-` folded text is
+# fine). Intrinsics use the short form (!Ref, !GetAtt, !Sub with a quoted string).
+#
+# CodeUri and Handler values assume the layout the function work items (#24 to #29) create under
+# aws/functions/<function-name>/.
+
+Parameters:
+  NamePrefix:
+    Type: String
+    Default: bx
+    AllowedPattern: "^[a-z][a-z0-9-]{1,11}$"
+    ConstraintDescription: 2 to 12 characters, lowercase letters, digits and hyphens, starting with a letter.
+    Description: >-
+      Prefix for every named resource. Bucket names add the account ID and Region, so one account can host
+      several copies of the estate.
+  VpcSubnetIds:
+    Type: List<AWS::EC2::Subnet::Id>
+    Description: Private subnets for the functions. The subnets need a route to a NAT gateway for partner egress.
+  VpcSecurityGroupIds:
+    Type: List<AWS::EC2::SecurityGroup::Id>
+    Description: Security groups for the functions. They allow outbound 443 to the platform endpoints and the NAT.
+  PartnerApiUrl:
+    Type: String
+    Default: https://partner-api.example.test/v1/notifications
+    Description: Partner notification endpoint that bx-notify-sender calls through the NAT.
+  StuckBatchHours:
+    Type: Number
+    Default: 4
+    MinValue: 1
+    Description: A RELEASED batch older than this many hours counts as stuck (bx-status-reconciler).
+
+Globals:
+  Function:
+    # H11: X-Ray active tracing for every function.
+    Tracing: Active
+    # H09 and §4.3 Network: every function is VPC-attached through the two parameters above.
+    VpcConfig:
+      SubnetIds: !Ref VpcSubnetIds
+      SecurityGroupIds: !Ref VpcSecurityGroupIds
+    Architectures:
+      - arm64
+    Timeout: 30
+    MemorySize: 512
+
+Resources:
+  # ---------------------------------------------------------------------------------------------------------------
+  # S3. Bucket names are fixed (not generated) so the landing bucket's notification and the intake queue's policy
+  # can name each other without a dependency cycle.
+  # ---------------------------------------------------------------------------------------------------------------
+  LandingBucket:
+    Type: AWS::S3::Bucket
+    DependsOn: IntakeQueuePolicy
+    Properties:
+      BucketName: !Sub "${NamePrefix}-landing-${AWS::AccountId}-${AWS::Region}"
+      VersioningConfiguration:
+        Status: Enabled
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      NotificationConfiguration:
+        QueueConfigurations:
+          - Event: s3:ObjectCreated:*
+            Queue: !GetAtt IntakeQueue.Arn
+            Filter:
+              S3Key:
+                Rules:
+                  - Name: prefix
+                    Value: incoming/
+
+  StagedBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub "${NamePrefix}-staged-${AWS::AccountId}-${AWS::Region}"
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+
+  ReleasesBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub "${NamePrefix}-releases-${AWS::AccountId}-${AWS::Region}"
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+
+  # The Principal "*" below is the standard form of a deny-unencrypted-transport statement: it denies every caller
+  # that does not use TLS. It grants nothing.
+  LandingBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref LandingBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: "*"
+            Action: s3:*
+            Resource:
+              - !GetAtt LandingBucket.Arn
+              - !Sub "${LandingBucket.Arn}/*"
+            Condition:
+              Bool:
+                aws:SecureTransport: "false"
+
+  StagedBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref StagedBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: "*"
+            Action: s3:*
+            Resource:
+              - !GetAtt StagedBucket.Arn
+              - !Sub "${StagedBucket.Arn}/*"
+            Condition:
+              Bool:
+                aws:SecureTransport: "false"
+
+  ReleasesBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref ReleasesBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: "*"
+            Action: s3:*
+            Resource:
+              - !GetAtt ReleasesBucket.Arn
+              - !Sub "${ReleasesBucket.Arn}/*"
+            Condition:
+              Bool:
+                aws:SecureTransport: "false"
+
+  # ---------------------------------------------------------------------------------------------------------------
+  # SQS. A queue's visibility timeout is at least 6 times the timeout of the function that consumes it:
+  # intake 720 = 6 x 120 s (bx-intake-splitter), validate 360 = 6 x 60 s (bx-record-validator),
+  # release 180 = 6 x 30 s (bx-release-router). Change both numbers together.
+  # bx-audit has no consumer in the estate, so it has no DLQ.
+  # ---------------------------------------------------------------------------------------------------------------
+  IntakeDlq:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "${NamePrefix}-intake-dlq"
+      MessageRetentionPeriod: 1209600
+      SqsManagedSseEnabled: true
+
+  IntakeQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "${NamePrefix}-intake"
+      VisibilityTimeout: 720
+      SqsManagedSseEnabled: true
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt IntakeDlq.Arn
+        maxReceiveCount: 3
+
+  ValidateDlq:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "${NamePrefix}-validate-dlq"
+      MessageRetentionPeriod: 1209600
+      SqsManagedSseEnabled: true
+
+  # H02: the DLQ after three receives.
+  ValidateQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "${NamePrefix}-validate"
+      VisibilityTimeout: 360
+      SqsManagedSseEnabled: true
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt ValidateDlq.Arn
+        maxReceiveCount: 3
+
+  ReleaseDlq:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "${NamePrefix}-release-dlq"
+      MessageRetentionPeriod: 1209600
+      SqsManagedSseEnabled: true
+
+  ReleaseQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "${NamePrefix}-release"
+      VisibilityTimeout: 180
+      SqsManagedSseEnabled: true
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt ReleaseDlq.Arn
+        maxReceiveCount: 3
+
+  AuditQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "${NamePrefix}-audit"
+      MessageRetentionPeriod: 1209600
+      SqsManagedSseEnabled: true
+
+  # H06: the on-failure destination of bx-notify-sender's asynchronous invokes.
+  NotifyDlq:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "${NamePrefix}-notify-dlq"
+      MessageRetentionPeriod: 1209600
+      SqsManagedSseEnabled: true
+
+  IntakeQueuePolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues:
+        - !Ref IntakeQueue
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AllowLandingBucketNotifications
+            Effect: Allow
+            Principal:
+              Service: s3.amazonaws.com
+            Action: sqs:SendMessage
+            Resource: !GetAtt IntakeQueue.Arn
+            Condition:
+              ArnEquals:
+                aws:SourceArn: !Sub "arn:${AWS::Partition}:s3:::${NamePrefix}-landing-${AWS::AccountId}-${AWS::Region}"
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+
+  StatusFanoutQueuePolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues:
+        - !Ref ReleaseQueue
+        - !Ref AuditQueue
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AllowBatchStatusTopic
+            Effect: Allow
+            Principal:
+              Service: sns.amazonaws.com
+            Action: sqs:SendMessage
+            Resource:
+              - !GetAtt ReleaseQueue.Arn
+              - !GetAtt AuditQueue.Arn
+            Condition:
+              ArnEquals:
+                aws:SourceArn: !Ref BatchStatusTopic
+
+  # ---------------------------------------------------------------------------------------------------------------
+  # SNS. H01: raw message delivery is off, so the SQS body is the SNS envelope.
+  # ---------------------------------------------------------------------------------------------------------------
+  BatchStatusTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub "${NamePrefix}-batch-status"
+
+  ReleaseSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !Ref BatchStatusTopic
+      Protocol: sqs
+      Endpoint: !GetAtt ReleaseQueue.Arn
+      RawMessageDelivery: false
+      FilterPolicyScope: MessageAttributes
+      FilterPolicy:
+        status:
+          - VALIDATED
+
+  AuditSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !Ref BatchStatusTopic
+      Protocol: sqs
+      Endpoint: !GetAtt AuditQueue.Arn
+      RawMessageDelivery: false
+
+  # ---------------------------------------------------------------------------------------------------------------
+  # DynamoDB (on demand, encrypted at rest by default).
+  # status-index is keyed by status and updatedAt (an ISO 8601 string), so the reconciler's age test is a key
+  # condition on updatedAt, not a filter (decision DP-2).
+  # ---------------------------------------------------------------------------------------------------------------
+  BatchesTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub "${NamePrefix}-batches"
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: batchId
+          AttributeType: S
+        - AttributeName: status
+          AttributeType: S
+        - AttributeName: updatedAt
+          AttributeType: S
+      KeySchema:
+        - AttributeName: batchId
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: status-index
+          KeySchema:
+            - AttributeName: status
+              KeyType: HASH
+            - AttributeName: updatedAt
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+      StreamSpecification:
+        StreamViewType: NEW_AND_OLD_IMAGES
+      TimeToLiveSpecification:
+        AttributeName: expiresAt
+        Enabled: true
+
+  RecordsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub "${NamePrefix}-records"
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: batchId
+          AttributeType: S
+        - AttributeName: recordId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: batchId
+          KeyType: HASH
+        - AttributeName: recordId
+          KeyType: RANGE
+
+  # ---------------------------------------------------------------------------------------------------------------
+  # Secrets Manager. Placeholder value only; nothing in the lab calls a real partner.
+  # ---------------------------------------------------------------------------------------------------------------
+  PartnerApiSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: !Sub "${NamePrefix}/partner-api"
+      Description: Placeholder partner API key for the synthetic estate. Not a real credential.
+      SecretString: '{"apiKey":"PLACEHOLDER"}'
+
+  # ---------------------------------------------------------------------------------------------------------------
+  # Log groups, one per function, so the roles can be scoped to their own group (no logs:CreateLogGroup).
+  # ---------------------------------------------------------------------------------------------------------------
+  IntakeSplitterLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${NamePrefix}-intake-splitter"
+      RetentionInDays: 14
+
+  RecordValidatorLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${NamePrefix}-record-validator"
+      RetentionInDays: 14
+
+  StatusPublisherLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${NamePrefix}-status-publisher"
+      RetentionInDays: 14
+
+  ReleaseRouterLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${NamePrefix}-release-router"
+      RetentionInDays: 14
+
+  NotifySenderLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${NamePrefix}-notify-sender"
+      RetentionInDays: 14
+
+  StatusReconcilerLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${NamePrefix}-status-reconciler"
+      RetentionInDays: 14
+
+  # ---------------------------------------------------------------------------------------------------------------
+  # IAM: one execution role per function. Every role has the same three non-resource-scoped items, and each of them
+  # is required by AWS:
+  #   * AWSLambdaVPCAccessExecutionRole (managed): the network-interface actions have no resource-level scoping for
+  #     Describe*, so AWS defines the policy with Resource "*". Needed because every function is VPC-attached.
+  #   * xray:PutTraceSegments and xray:PutTelemetryRecords on "*": X-Ray does not support resource-level
+  #     permissions for these two actions. Needed for Tracing: Active.
+  # Everything else is scoped to one resource. Nothing grants an action wildcard.
+  # This table becomes the RBAC mapping in the assessment.
+  # ---------------------------------------------------------------------------------------------------------------
+  IntakeSplitterRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"
+      Policies:
+        - PolicyName: bx-intake-splitter
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: WriteOwnLogs
+                Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !GetAtt IntakeSplitterLogGroup.Arn
+              - Sid: XRayTracing
+                Effect: Allow
+                Action:
+                  - xray:PutTraceSegments
+                  - xray:PutTelemetryRecords
+                Resource: "*"
+              - Sid: PollIntakeQueue
+                Effect: Allow
+                Action:
+                  - sqs:ReceiveMessage
+                  - sqs:DeleteMessage
+                  - sqs:GetQueueAttributes
+                Resource: !GetAtt IntakeQueue.Arn
+              - Sid: ReadLandedFiles
+                Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:GetObjectVersion
+                Resource: !Sub "${LandingBucket.Arn}/incoming/*"
+              - Sid: WritePartFiles
+                Effect: Allow
+                Action:
+                  - s3:PutObject
+                Resource: !Sub "${StagedBucket.Arn}/*"
+              - Sid: CreateAndRejectBatch
+                Effect: Allow
+                Action:
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                Resource: !GetAtt BatchesTable.Arn
+              - Sid: SendPartMessages
+                Effect: Allow
+                Action:
+                  - sqs:SendMessage
+                Resource: !GetAtt ValidateQueue.Arn
+
+  RecordValidatorRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"
+      Policies:
+        - PolicyName: bx-record-validator
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: WriteOwnLogs
+                Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !GetAtt RecordValidatorLogGroup.Arn
+              - Sid: XRayTracing
+                Effect: Allow
+                Action:
+                  - xray:PutTraceSegments
+                  - xray:PutTelemetryRecords
+                Resource: "*"
+              - Sid: PollValidateQueue
+                Effect: Allow
+                Action:
+                  - sqs:ReceiveMessage
+                  - sqs:DeleteMessage
+                  - sqs:GetQueueAttributes
+                Resource: !GetAtt ValidateQueue.Arn
+              - Sid: WriteRecords
+                Effect: Allow
+                Action:
+                  - dynamodb:BatchWriteItem
+                Resource: !GetAtt RecordsTable.Arn
+              - Sid: UpdateBatchCountersAndStatus
+                Effect: Allow
+                Action:
+                  - dynamodb:UpdateItem
+                Resource: !GetAtt BatchesTable.Arn
+
+  StatusPublisherRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"
+      Policies:
+        - PolicyName: bx-status-publisher
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: WriteOwnLogs
+                Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !GetAtt StatusPublisherLogGroup.Arn
+              - Sid: XRayTracing
+                Effect: Allow
+                Action:
+                  - xray:PutTraceSegments
+                  - xray:PutTelemetryRecords
+                Resource: "*"
+              - Sid: ReadBatchesStream
+                Effect: Allow
+                Action:
+                  - dynamodb:DescribeStream
+                  - dynamodb:GetRecords
+                  - dynamodb:GetShardIterator
+                  - dynamodb:ListStreams
+                Resource: !GetAtt BatchesTable.StreamArn
+              - Sid: PublishStatusEvents
+                Effect: Allow
+                Action:
+                  - sns:Publish
+                Resource: !Ref BatchStatusTopic
+
+  ReleaseRouterRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"
+      Policies:
+        - PolicyName: bx-release-router
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: WriteOwnLogs
+                Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !GetAtt ReleaseRouterLogGroup.Arn
+              - Sid: XRayTracing
+                Effect: Allow
+                Action:
+                  - xray:PutTraceSegments
+                  - xray:PutTelemetryRecords
+                Resource: "*"
+              - Sid: PollReleaseQueue
+                Effect: Allow
+                Action:
+                  - sqs:ReceiveMessage
+                  - sqs:DeleteMessage
+                  - sqs:GetQueueAttributes
+                Resource: !GetAtt ReleaseQueue.Arn
+              - Sid: WriteReleaseManifests
+                Effect: Allow
+                Action:
+                  - s3:PutObject
+                Resource: !Sub "${ReleasesBucket.Arn}/*"
+              - Sid: MarkBatchReleased
+                Effect: Allow
+                Action:
+                  - dynamodb:UpdateItem
+                Resource: !GetAtt BatchesTable.Arn
+              - Sid: InvokeNotifySender
+                Effect: Allow
+                Action:
+                  - lambda:InvokeFunction
+                Resource: !GetAtt NotifySenderFunction.Arn
+
+  NotifySenderRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"
+      Policies:
+        - PolicyName: bx-notify-sender
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: WriteOwnLogs
+                Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !GetAtt NotifySenderLogGroup.Arn
+              - Sid: XRayTracing
+                Effect: Allow
+                Action:
+                  - xray:PutTraceSegments
+                  - xray:PutTelemetryRecords
+                Resource: "*"
+              - Sid: ReadPartnerApiSecret
+                Effect: Allow
+                Action:
+                  - secretsmanager:GetSecretValue
+                Resource: !Ref PartnerApiSecret
+              - Sid: RecordReceiptAndNotified
+                Effect: Allow
+                Action:
+                  - dynamodb:UpdateItem
+                Resource: !GetAtt BatchesTable.Arn
+              # Lambda delivers a failed asynchronous invoke to the on-failure destination with this role.
+              - Sid: SendToOnFailureDestination
+                Effect: Allow
+                Action:
+                  - sqs:SendMessage
+                Resource: !GetAtt NotifyDlq.Arn
+
+  StatusReconcilerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"
+      Policies:
+        - PolicyName: bx-status-reconciler
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: WriteOwnLogs
+                Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !GetAtt StatusReconcilerLogGroup.Arn
+              - Sid: XRayTracing
+                Effect: Allow
+                Action:
+                  - xray:PutTraceSegments
+                  - xray:PutTelemetryRecords
+                Resource: "*"
+              - Sid: QueryBatchesByStatus
+                Effect: Allow
+                Action:
+                  - dynamodb:Query
+                Resource: !Sub "${BatchesTable.Arn}/index/status-index"
+              - Sid: CorrectBatchDrift
+                Effect: Allow
+                Action:
+                  - dynamodb:UpdateItem
+                Resource: !GetAtt BatchesTable.Arn
+              - Sid: RecountRecords
+                Effect: Allow
+                Action:
+                  - dynamodb:Query
+                Resource: !GetAtt RecordsTable.Arn
+              - Sid: InvokeNotifySender
+                Effect: Allow
+                Action:
+                  - lambda:InvokeFunction
+                Resource: !GetAtt NotifySenderFunction.Arn
+              # No cloudwatch:PutMetricData: the BatchExchange metrics (decision DP-4) go out as EMF log lines, and
+              # CloudWatch reads those from the log group the role already writes to. If a direct PutMetricData call
+              # is ever added, scope it with the condition cloudwatch:namespace = BatchExchange.
+
+  # ---------------------------------------------------------------------------------------------------------------
+  # Functions. Handler and CodeUri values assume the layout the function work items (#24 to #29) create.
+  # Environment variables carry every ARN, queue URL, table name and bucket name (H10); nothing is hard-coded.
+  # ---------------------------------------------------------------------------------------------------------------
+  IntakeSplitterFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "${NamePrefix}-intake-splitter"
+      Role: !GetAtt IntakeSplitterRole.Arn
+      CodeUri: functions/bx-intake-splitter/
+      Handler: com.example.bx.intake.IntakeSplitterHandler::handleRequest
+      Runtime: java17
+      MemorySize: 1024
+      Timeout: 120
+      LoggingConfig:
+        LogGroup: !Ref IntakeSplitterLogGroup
+      Environment:
+        Variables:
+          BATCHES_TABLE_NAME: !Ref BatchesTable
+          STAGED_BUCKET_NAME: !Ref StagedBucket
+          VALIDATE_QUEUE_URL: !Ref ValidateQueue
+      Events:
+        IntakeQueueEvent:
+          Type: SQS
+          Properties:
+            Queue: !GetAtt IntakeQueue.Arn
+            BatchSize: 1
+            FunctionResponseTypes:
+              - ReportBatchItemFailures
+
+  # H13 and N-07 (product-owner decision A): nodejs20.x stays on purpose as the realistic legacy runtime that
+  # participants upgrade during the migration. Node.js 20 is past its Lambda deprecation date, so cfn-lint reports
+  # the deprecated-runtime rule for this function and for bx-notify-sender: W2531 now, and E2531 once Lambda blocks
+  # creation of nodejs20.x functions. The ignore below is scoped to those two resources and to that rule pair, so any
+  # other lint finding still fails. Remove it if the estate is ever moved to a supported runtime.
+  RecordValidatorFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      cfn-lint:
+        config:
+          ignore_checks:
+            - W2531
+            - E2531
+    Properties:
+      FunctionName: !Sub "${NamePrefix}-record-validator"
+      Role: !GetAtt RecordValidatorRole.Arn
+      CodeUri: functions/bx-record-validator/
+      Handler: src/index.handler
+      Runtime: nodejs20.x
+      Timeout: 60
+      LoggingConfig:
+        LogGroup: !Ref RecordValidatorLogGroup
+      Environment:
+        Variables:
+          BATCHES_TABLE_NAME: !Ref BatchesTable
+          RECORDS_TABLE_NAME: !Ref RecordsTable
+          POWERTOOLS_SERVICE_NAME: bx-record-validator
+          POWERTOOLS_LOG_LEVEL: INFO
+      Events:
+        ValidateQueueEvent:
+          Type: SQS
+          Properties:
+            Queue: !GetAtt ValidateQueue.Arn
+            BatchSize: 10
+            # H02: the partial batch response (batchItemFailures).
+            FunctionResponseTypes:
+              - ReportBatchItemFailures
+
+  StatusPublisherFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "${NamePrefix}-status-publisher"
+      Role: !GetAtt StatusPublisherRole.Arn
+      CodeUri: functions/bx-status-publisher/
+      Handler: src/index.handler
+      Runtime: nodejs22.x
+      LoggingConfig:
+        LogGroup: !Ref StatusPublisherLogGroup
+      Environment:
+        Variables:
+          STATUS_TOPIC_ARN: !Ref BatchStatusTopic
+          POWERTOOLS_SERVICE_NAME: bx-status-publisher
+          POWERTOOLS_LOG_LEVEL: INFO
+      Events:
+        BatchesStreamEvent:
+          Type: DynamoDB
+          Properties:
+            Stream: !GetAtt BatchesTable.StreamArn
+            StartingPosition: TRIM_HORIZON
+            BatchSize: 10
+            # H03: TTL expiry arrives as REMOVE; INSERT events are not needed.
+            FilterCriteria:
+              Filters:
+                - Pattern: '{"eventName":["MODIFY","REMOVE"]}'
+
+  ReleaseRouterFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Target: es2022
+        Sourcemap: true
+        EntryPoints:
+          - src/index.ts
+    Properties:
+      FunctionName: !Sub "${NamePrefix}-release-router"
+      Role: !GetAtt ReleaseRouterRole.Arn
+      CodeUri: functions/bx-release-router/
+      Handler: index.handler
+      Runtime: nodejs22.x
+      LoggingConfig:
+        LogGroup: !Ref ReleaseRouterLogGroup
+      Environment:
+        Variables:
+          BATCHES_TABLE_NAME: !Ref BatchesTable
+          RELEASES_BUCKET_NAME: !Ref ReleasesBucket
+          NOTIFY_FUNCTION_ARN: !GetAtt NotifySenderFunction.Arn
+          POWERTOOLS_SERVICE_NAME: bx-release-router
+          POWERTOOLS_LOG_LEVEL: INFO
+      Events:
+        ReleaseQueueEvent:
+          Type: SQS
+          Properties:
+            Queue: !GetAtt ReleaseQueue.Arn
+            BatchSize: 10
+            FunctionResponseTypes:
+              - ReportBatchItemFailures
+
+  # H13 and N-07: nodejs20.x on purpose; see the note above RecordValidatorFunction.
+  NotifySenderFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      cfn-lint:
+        config:
+          ignore_checks:
+            - W2531
+            - E2531
+    Properties:
+      FunctionName: !Sub "${NamePrefix}-notify-sender"
+      Role: !GetAtt NotifySenderRole.Arn
+      CodeUri: functions/bx-notify-sender/
+      Handler: src/index.handler
+      Runtime: nodejs20.x
+      Timeout: 60
+      LoggingConfig:
+        LogGroup: !Ref NotifySenderLogGroup
+      Environment:
+        Variables:
+          BATCHES_TABLE_NAME: !Ref BatchesTable
+          PARTNER_API_URL: !Ref PartnerApiUrl
+          PARTNER_API_SECRET_ARN: !Ref PartnerApiSecret
+          POWERTOOLS_SERVICE_NAME: bx-notify-sender
+          POWERTOOLS_LOG_LEVEL: INFO
+      # H06: asynchronous invokes retry twice, then go to bx-notify-dlq.
+      EventInvokeConfig:
+        MaximumRetryAttempts: 2
+        DestinationConfig:
+          OnFailure:
+            Type: SQS
+            Destination: !GetAtt NotifyDlq.Arn
+
+  StatusReconcilerFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "${NamePrefix}-status-reconciler"
+      Role: !GetAtt StatusReconcilerRole.Arn
+      CodeUri: functions/bx-status-reconciler/
+      Handler: com.example.bx.reconciler.StatusReconcilerHandler::handleRequest
+      Runtime: java17
+      MemorySize: 1024
+      Timeout: 300
+      LoggingConfig:
+        LogGroup: !Ref StatusReconcilerLogGroup
+      Environment:
+        Variables:
+          BATCHES_TABLE_NAME: !Ref BatchesTable
+          RECORDS_TABLE_NAME: !Ref RecordsTable
+          NOTIFY_FUNCTION_ARN: !GetAtt NotifySenderFunction.Arn
+          STUCK_BATCH_HOURS: !Ref StuckBatchHours
+          POWERTOOLS_SERVICE_NAME: bx-status-reconciler
+          POWERTOOLS_LOG_LEVEL: INFO
+          # H11 and decision DP-4: metrics are emitted as EMF in this namespace.
+          POWERTOOLS_METRICS_NAMESPACE: BatchExchange
+      Events:
+        HourlySchedule:
+          Type: ScheduleV2
+          Properties:
+            ScheduleExpression: rate(1 hour)
+            State: ENABLED
+            # The run is idempotent and repeats every hour, so a failed trigger is not retried for long.
+            RetryPolicy:
+              MaximumRetryAttempts: 2
+              MaximumEventAgeInSeconds: 3600
+
+Outputs:
+  LandingBucketName:
+    Description: Drop partner files under incoming/ in this bucket.
+    Value: !Ref LandingBucket
+  StagedBucketName:
+    Value: !Ref StagedBucket
+  ReleasesBucketName:
+    Value: !Ref ReleasesBucket
+  BatchStatusTopicArn:
+    Value: !Ref BatchStatusTopic
+  BatchesTableName:
+    Value: !Ref BatchesTable
+  RecordsTableName:
+    Value: !Ref RecordsTable
+  NotifyDlqUrl:
+    Description: On-failure destination for bx-notify-sender's asynchronous invokes.
+    Value: !Ref NotifyDlq
