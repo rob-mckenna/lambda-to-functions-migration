@@ -468,5 +468,15 @@
     "status": "active",
     "createdAt": "2026-12-17T02:19:46.373Z",
     "updatedAt": "2026-12-17T02:19:46.373Z"
+  },
+  {
+    "id": "488fe29a-5c2b-4cc2-8d0e-32e01f243eba",
+    "class": "DECISION",
+    "loadGuidance": "ALWAYS",
+    "title": "DP-1 malformed trailer: success plus REJECTED in two writes",
+    "path": ".squad\\decisions\\inbox\\rob-mckenna-via-copilot-dp-1-malformed-trailer-success-plus-rejected-in-two-writes-488fe29a.md",
+    "status": "active",
+    "createdAt": "2026-12-17T02:32:53.398Z",
+    "updatedAt": "2026-12-17T02:32:53.398Z"
   }
 ]
