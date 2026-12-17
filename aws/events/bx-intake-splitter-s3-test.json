@@ -1,7 +1,7 @@
 {
   "Records": [
     {
-      "messageId": "b94e2d10-6f3a-4c77-8a05-1d7e3f9a2c42",
+      "messageId": "msg-intake-0002",
       "receiptHandle": "AQEBEXAMPLEReceiptHandleForTheTestMessage==",
       "body": "{\"Service\":\"Amazon S3\",\"Event\":\"s3:TestEvent\",\"Time\":\"2026-12-01T14:02:11.456Z\",\"Bucket\":\"bx-landing-ACCOUNT_ID\",\"RequestId\":\"EXAMPLE9F3A1B7C2\",\"HostId\":\"EXAMPLE456/abcdefghijklmnopqrstuvwxyz0123456789\"}",
       "attributes": {
