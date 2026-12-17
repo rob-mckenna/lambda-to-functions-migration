@@ -811,13 +811,13 @@ M3, because the M3 dry-run and the M8 walk-through use its output; a human publi
 | AWS Source Builder | `aws/` (including `aws/terraform/`), `data/`, `tests/scenarios.md`, `tests/golden/`, `samples/estate-60/`, the M0 test stubs | — | Claude Sonnet 5.5 |
 | Functions Migration Engineer | M3 analysis (`skill-dry-run.md`, `skill-gap-log.md`), `solution` code, checkpoints, Azure-side parity tests, standards skill content | Source-estate realism (M1) | Claude Sonnet 5.5 |
 | Platform Engineer | `infra/`, app-layer Terraform, GitHub Actions workflow YAML, runner and jumpbox, RBAC delegation | — | Claude Sonnet 5.5 |
-| Security & Identity Reviewer | Guardrails 1–3, 7–9 and 15; RBAC matrix; network posture | Identity, RBAC, network, secrets and `infra/` changes; every plan before apply | GPT-5.6 Sol (a different model family from the Lead, for a real second opinion) |
+| Security & Identity Reviewer | Guardrails 1–3, 7–9 and 15; RBAC matrix; network posture | Identity, RBAC, network, secrets and `infra/` changes; every plan before apply | Gemini 4 Carbon (a different model family from the Lead, for a real second opinion) |
 | Lab Author | `docs/lab/`, `docs/facilitator/`, decision cards (with the Lead), coach agent, prompt files, `docs/customize.md` | Docs | Claude Opus 5.5 |
-| Tester / Lab Validator | `tools/labcheck/`, `tools/e2e/`, parity harness, CI gate scripts, the destructive-command hook (`.github/hooks/`), M8 walk-through | Tests; workflow YAML | GPT-5.3-Codex |
+| Tester / Lab Validator | `tools/labcheck/`, `tools/e2e/`, parity harness, CI gate scripts, the destructive-command hook (`.github/hooks/`), M8 walk-through | Tests; workflow YAML | GPT-6.2 Astra |
 | Scribe (built in) | Decisions and session logs | — | Claude Haiku 5.5 |
 | Ralph (built in) | Moves issues through the board | — | Claude Haiku 5.5 † |
 | Rai (built in) | Responsible-AI review; runs in the background | — (advisory only) | Claude Sonnet 5.5 † |
-| Fact Checker (built in) | Verifies factual and tool-behaviour claims; devil's-advocate review | — (advisory only) | GPT-5.6 Sol † (a different model family from the Lead) |
+| Fact Checker (built in) | Verifies factual and tool-behaviour claims; devil's-advocate review | — (advisory only) | GPT-6.2 Sol † (a different model family from the Lead) |
 | 👤 Product owner (human) | Approves work items, starting positions, merges and Azure changes; drives the M3 dry-run; the only one who runs `terraform destroy` | Final say | — |
 
 The team is the seven specialists above, Squad's four built-ins (Scribe, Ralph, Rai and Fact Checker) and the
