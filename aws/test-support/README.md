@@ -65,8 +65,8 @@ export function createHandler(deps, env) {
   let partnerKey; // module state lives in the instance: a new createHandler call is a cold start
 
   return async (event, context) => {
-    partnerKey ??= await readSecret(deps.secretsManager, env.PARTNER_SECRET_ID);
-    const response = await deps.fetch(env.PARTNER_URL, { method: "POST", signal: AbortSignal.timeout(2500) });
+    partnerKey ??= await readSecret(deps.secretsManager, env.PARTNER_API_SECRET_ARN);
+    const response = await deps.fetch(env.PARTNER_API_URL, { method: "POST", signal: AbortSignal.timeout(2500) });
     await deps.dynamo.send(/* … */);
     await deps.sleep(backoff(deps.random()));
     return { receiptId: stamp(deps.now()) };
@@ -110,9 +110,12 @@ public class StatusReconcilerHandler implements RequestHandler<ScheduledEvent, V
 }
 ```
 
-**Names.** Table, queue, bucket and topic names come from the environment and are opaque in tests (H10). The index
-name is part of the table definition, so it is a literal in the code: the template hard-codes
-`IndexName: status-index`, and so does the function. An opaque alias for an index stays optional.
+**Names.** Index names are literal: the template hard-codes `IndexName: status-index`, and so does the function. An
+opaque alias for an index stays optional. Every other resource (tables, queues, buckets, the topic, the secret, the
+notify function and the partner endpoint) reaches a function through its environment as an opaque value (H10). Use the
+variable names the template defines for that function in `aws/template.yaml` (for example `BATCHES_TABLE_NAME`,
+`PARTNER_API_SECRET_ARN`, `PARTNER_API_URL`, `NOTIFY_FUNCTION_ARN`), because a test can't catch a name the function and
+the test agree on but the deployment doesn't set.
 
 ### Drive a function with the recorder
 
@@ -132,7 +135,7 @@ const rec = new EffectsRecorder({ scenario: "duplicate-delivery" });
 const { s3, sqs, dynamoDocument } = rec.clients();
 const env = {
   VALIDATE_QUEUE_URL: rec.estate.url("queue", "bx-validate"),
-  BATCHES_TABLE: rec.estate.name("table", "bx-batches"),
+  BATCHES_TABLE_NAME: rec.estate.name("table", "bx-batches"),
 };
 const handler = createHandler({ s3, sqs, dynamo: dynamoDocument, now: () => new Date("2026-12-17T00:30:00Z"), sleep: async () => {}, random: () => 0.5 }, env);
 
@@ -167,7 +170,7 @@ the handler's package:
 ```java
 EffectsRecorder rec = new EffectsRecorder("stuck-batch");
 Clients clients = rec.clients();
-Map<String, String> env = Map.of("BATCHES_TABLE", rec.estate().name("table", "bx-batches") /* … */);
+Map<String, String> env = Map.of("BATCHES_TABLE_NAME", rec.estate().name("table", "bx-batches") /* … */);
 var handler = new StatusReconcilerHandler(clients.dynamoDb(), clients.lambda(), env, Clock.fixed(NOW, ZoneOffset.UTC));
 try (AutoCloseable restore = rec.captureOutput()) {
     rec.invoke("bx-status-reconciler", "stuck-batch/bx-status-reconciler/01", () -> {

@@ -138,8 +138,9 @@ name never shows up as a difference.
 | `bx-notify-sender` as a hand-off target | Lambda function | `notify` queue (async), or HTTPS (sync) |
 | `bx-<name>` functions | Lambda functions | Functions `<name>` in the three function apps |
 
-Index names are part of the table definition and appear literally in function code and in the golden files; only
-table, queue, bucket and topic names reach a function through its environment as opaque values.
+Index names are part of the table definition and appear literally in function code and in the golden files. Every
+other resource (tables, queues, buckets, the topic, the secret, the notify function and the partner endpoint) reaches
+a function through its environment as an opaque value.
 
 ## Normalization
 

@@ -20,13 +20,13 @@ const stamp = (date) => date.toISOString().replace(".000Z", "Z");
 // Opaque environment values: ARN- or URL-shaped, containing ACCOUNT_ID, never a logical name.
 export function environment(estate) {
   return {
-    STAGED_BUCKET: estate.name("bucket", "bx-staged"),
-    RELEASES_BUCKET: estate.arn("bucket", "bx-releases"),
+    STAGED_BUCKET_NAME: estate.name("bucket", "bx-staged"),
+    RELEASES_BUCKET_NAME: estate.arn("bucket", "bx-releases"),
     VALIDATE_QUEUE_URL: estate.url("queue", "bx-validate"),
-    BATCHES_TABLE: estate.name("table", "bx-batches"),
+    BATCHES_TABLE_NAME: estate.name("table", "bx-batches"),
     NOTIFY_FUNCTION_ARN: estate.arn("function", "bx-notify-sender"),
-    PARTNER_SECRET_ARN: estate.arn("secret", "bx/partner-api"),
-    PARTNER_BASE_URL: estate.url("partner", "partner-api"),
+    PARTNER_API_SECRET_ARN: estate.arn("secret", "bx/partner-api"),
+    PARTNER_API_URL: `${estate.url("partner", "partner-api")}/notify`,
     STUCK_BATCH_HOURS: "24",
   };
 }
@@ -53,7 +53,7 @@ export function createSplitterHandler({ s3, sqs, dynamo, now }, env) {
 
       try {
         await dynamo.send(new PutCommand({
-          TableName: env.BATCHES_TABLE,
+          TableName: env.BATCHES_TABLE_NAME,
           Item: { batchId, status: "RECEIVED", version: 0, receivedAt: at, updatedAt: at, partsValidated: 0 },
           ConditionExpression: "attribute_not_exists(batchId)",
         }));
@@ -64,7 +64,7 @@ export function createSplitterHandler({ s3, sqs, dynamo, now }, env) {
 
       if (details.length !== expected) {
         await dynamo.send(new UpdateCommand({
-          TableName: env.BATCHES_TABLE,
+          TableName: env.BATCHES_TABLE_NAME,
           Key: { batchId },
           UpdateExpression: "SET #s = :rejected, rejectReason = :reason, updatedAt = :now, version = version + :one",
           ConditionExpression: "version = :v",
@@ -78,7 +78,7 @@ export function createSplitterHandler({ s3, sqs, dynamo, now }, env) {
       for (const [index, recordType] of types.entries()) {
         const part = details.filter((line) => line.split("|")[2] === recordType);
         const stagedKey = `${batchId}/part-${index + 1}.dat`;
-        await s3.send(new PutObjectCommand({ Bucket: env.STAGED_BUCKET, Key: stagedKey, Body: `${part.join("\n")}\n`, ContentType: "text/plain" }));
+        await s3.send(new PutObjectCommand({ Bucket: env.STAGED_BUCKET_NAME, Key: stagedKey, Body: `${part.join("\n")}\n`, ContentType: "text/plain" }));
         await sqs.send(new SendMessageCommand({
           QueueUrl: env.VALIDATE_QUEUE_URL,
           MessageBody: json({ schemaVersion: "1", batchId, partNumber: index + 1, partCount: types.length, recordType, stagedObject: { bucket: "bx-staged", key: stagedKey }, detailCount: part.length }),
@@ -100,7 +100,7 @@ export function createRouterHandler({ s3, dynamo, lambda, now }, env) {
       if (status !== "VALIDATED") continue;
       try {
         await dynamo.send(new UpdateCommand({
-          TableName: env.BATCHES_TABLE,
+          TableName: env.BATCHES_TABLE_NAME,
           Key: { batchId },
           UpdateExpression: "SET #s = :released, updatedAt = :now, version = version + :one",
           ConditionExpression: "#s = :validated",
@@ -112,7 +112,7 @@ export function createRouterHandler({ s3, dynamo, lambda, now }, env) {
         throw error;
       }
       const manifestKey = `${batchId}/manifest.json`;
-      await s3.send(new PutObjectCommand({ Bucket: env.RELEASES_BUCKET, Key: manifestKey, Body: json({ schemaVersion: "1", batchId, partCount: 3, detailCount: 10, releasedAt: at }), ContentType: "application/json" }));
+      await s3.send(new PutObjectCommand({ Bucket: env.RELEASES_BUCKET_NAME, Key: manifestKey, Body: json({ schemaVersion: "1", batchId, partCount: 3, detailCount: 10, releasedAt: at }), ContentType: "application/json" }));
       await lambda.send(new InvokeCommand({
         FunctionName: env.NOTIFY_FUNCTION_ARN,
         InvocationType: "Event",
@@ -139,13 +139,13 @@ export function createNotifySenderHandler({ secretsManager, fetch, sleep, random
   let apiKey;
   return async function handler(payload, _context) {
     if (!apiKey) {
-      const secret = await secretsManager.send(new GetSecretValueCommand({ SecretId: env.PARTNER_SECRET_ARN }));
+      const secret = await secretsManager.send(new GetSecretValueCommand({ SecretId: env.PARTNER_API_SECRET_ARN }));
       apiKey = secret.SecretString;
     }
     for (let attempt = 1; attempt <= ATTEMPTS; attempt += 1) {
       if (attempt > 1) await sleep(Math.round(200 * 2 ** (attempt - 2) * (1 + random())));
       try {
-        const response = await fetch(`${env.PARTNER_BASE_URL}/notify`, {
+        const response = await fetch(env.PARTNER_API_URL, {
           method: "POST",
           headers: { "content-type": "application/json", "Idempotency-Key": payload.idempotencyKey, authorization: `Bearer ${apiKey}` },
           body: json({ batchId: payload.batchId, status: payload.status }),
@@ -183,7 +183,7 @@ export function createReconcilerHandler({ dynamo, lambda, now }, env) {
     const at = stamp(current);
     const cutoff = stamp(new Date(current.getTime() - Number(env.STUCK_BATCH_HOURS) * 3_600_000));
     const stuck = await queryAll(dynamo, {
-      TableName: env.BATCHES_TABLE,
+      TableName: env.BATCHES_TABLE_NAME,
       IndexName: STATUS_INDEX,
       KeyConditionExpression: "#s = :s AND updatedAt < :cutoff",
       ExpressionAttributeNames: { "#s": "status" },
@@ -201,7 +201,7 @@ export function createReconcilerHandler({ dynamo, lambda, now }, env) {
       }
       const { receiptId } = readJson(reply.Payload);
       await dynamo.send(new UpdateCommand({
-        TableName: env.BATCHES_TABLE,
+        TableName: env.BATCHES_TABLE_NAME,
         Key: { batchId: batch.batchId },
         UpdateExpression: "SET notifyReceipt = :r, updatedAt = :now, version = version + :one",
         ConditionExpression: "version = :v",
@@ -209,7 +209,7 @@ export function createReconcilerHandler({ dynamo, lambda, now }, env) {
       }));
     }
     const received = await queryAll(dynamo, {
-      TableName: env.BATCHES_TABLE,
+      TableName: env.BATCHES_TABLE_NAME,
       IndexName: STATUS_INDEX,
       KeyConditionExpression: "#s = :s",
       ExpressionAttributeNames: { "#s": "status" },

@@ -136,10 +136,10 @@ test("concurrent last part: interleaved invocations on one double, emission orde
   rec.dynamo.seed("bx-batches", [{ batchId: BATCH_ID, version: 1, partsValidated: 1 }]);
   const complete = async () => {
     for (;;) {
-      const { Item } = await clients.dynamoDocument.send(new GetCommand({ TableName: env.BATCHES_TABLE, Key: { batchId: BATCH_ID } }));
+      const { Item } = await clients.dynamoDocument.send(new GetCommand({ TableName: env.BATCHES_TABLE_NAME, Key: { batchId: BATCH_ID } }));
       try {
         await clients.dynamoDocument.send(new UpdateCommand({
-          TableName: env.BATCHES_TABLE,
+          TableName: env.BATCHES_TABLE_NAME,
           Key: { batchId: BATCH_ID },
           UpdateExpression: "SET updatedAt = :now, version = version + :one ADD partsValidated :one",
           ConditionExpression: "version = :v",
@@ -231,13 +231,13 @@ test("the document and native clients record the same effects", async () => {
     const { rec, env, clients } = newRecorder("concurrent-last-part");
     await rec.invoke(validator("concurrent-last-part"), async () => {
       if (flavour === "document") {
-        await clients.dynamoDocument.send(new PutCommand({ TableName: env.BATCHES_TABLE, Item: { batchId: BATCH_ID, status: "RECEIVED", version: 0, updatedAt: NOW }, ConditionExpression: "attribute_not_exists(batchId)" }));
-        await clients.dynamoDocument.send(new UpdateCommand({ TableName: env.BATCHES_TABLE, Key: { batchId: BATCH_ID }, UpdateExpression: "SET #s = :s, version = version + :one", ConditionExpression: "version = :v", ExpressionAttributeNames: { "#s": "status" }, ExpressionAttributeValues: { ":s": "VALIDATED", ":one": 1, ":v": 0 } }));
-        await clients.dynamoDocument.send(new QueryCommand({ TableName: env.BATCHES_TABLE, IndexName: STATUS_INDEX, KeyConditionExpression: "#s = :s", ExpressionAttributeNames: { "#s": "status" }, ExpressionAttributeValues: { ":s": "VALIDATED" } }));
+        await clients.dynamoDocument.send(new PutCommand({ TableName: env.BATCHES_TABLE_NAME, Item: { batchId: BATCH_ID, status: "RECEIVED", version: 0, updatedAt: NOW }, ConditionExpression: "attribute_not_exists(batchId)" }));
+        await clients.dynamoDocument.send(new UpdateCommand({ TableName: env.BATCHES_TABLE_NAME, Key: { batchId: BATCH_ID }, UpdateExpression: "SET #s = :s, version = version + :one", ConditionExpression: "version = :v", ExpressionAttributeNames: { "#s": "status" }, ExpressionAttributeValues: { ":s": "VALIDATED", ":one": 1, ":v": 0 } }));
+        await clients.dynamoDocument.send(new QueryCommand({ TableName: env.BATCHES_TABLE_NAME, IndexName: STATUS_INDEX, KeyConditionExpression: "#s = :s", ExpressionAttributeNames: { "#s": "status" }, ExpressionAttributeValues: { ":s": "VALIDATED" } }));
       } else {
-        await clients.dynamoNative.send(new PutItemCommand({ TableName: env.BATCHES_TABLE, Item: { batchId: { S: BATCH_ID }, status: { S: "RECEIVED" }, version: { N: "0" }, updatedAt: { S: NOW } }, ConditionExpression: "attribute_not_exists(batchId)" }));
-        await clients.dynamoNative.send(new UpdateItemCommand({ TableName: env.BATCHES_TABLE, Key: { batchId: { S: BATCH_ID } }, UpdateExpression: "SET #s = :s, version = version + :one", ConditionExpression: "version = :v", ExpressionAttributeNames: { "#s": "status" }, ExpressionAttributeValues: { ":s": { S: "VALIDATED" }, ":one": { N: "1" }, ":v": { N: "0" } } }));
-        const page = await clients.dynamoNative.send(new QueryCommand({ TableName: env.BATCHES_TABLE, IndexName: STATUS_INDEX, KeyConditionExpression: "#s = :s", ExpressionAttributeNames: { "#s": "status" }, ExpressionAttributeValues: { ":s": { S: "VALIDATED" } } }));
+        await clients.dynamoNative.send(new PutItemCommand({ TableName: env.BATCHES_TABLE_NAME, Item: { batchId: { S: BATCH_ID }, status: { S: "RECEIVED" }, version: { N: "0" }, updatedAt: { S: NOW } }, ConditionExpression: "attribute_not_exists(batchId)" }));
+        await clients.dynamoNative.send(new UpdateItemCommand({ TableName: env.BATCHES_TABLE_NAME, Key: { batchId: { S: BATCH_ID } }, UpdateExpression: "SET #s = :s, version = version + :one", ConditionExpression: "version = :v", ExpressionAttributeNames: { "#s": "status" }, ExpressionAttributeValues: { ":s": { S: "VALIDATED" }, ":one": { N: "1" }, ":v": { N: "0" } } }));
+        const page = await clients.dynamoNative.send(new QueryCommand({ TableName: env.BATCHES_TABLE_NAME, IndexName: STATUS_INDEX, KeyConditionExpression: "#s = :s", ExpressionAttributeNames: { "#s": "status" }, ExpressionAttributeValues: { ":s": { S: "VALIDATED" } } }));
         assert.equal(page.Items[0].batchId.S, BATCH_ID);
       }
     });
@@ -282,7 +282,7 @@ test("S3, SQS and SNS effects: CRLF digest, batch entries, event type from the S
   const { rec, env, clients } = newRecorder("ttl-purge");
   const queue = env.VALIDATE_QUEUE_URL;
   await rec.invoke({ function: "bx-status-publisher", input: "ttl-purge/bx-status-publisher/01" }, async () => {
-    await clients.s3.send(new PutObjectCommand({ Bucket: env.STAGED_BUCKET, Key: "k", Body: "a\r\nb\r\n", ContentType: "text/plain" }));
+    await clients.s3.send(new PutObjectCommand({ Bucket: env.STAGED_BUCKET_NAME, Key: "k", Body: "a\r\nb\r\n", ContentType: "text/plain" }));
     await clients.sqs.send(new SendMessageBatchCommand({ QueueUrl: queue, Entries: [{ Id: "1", MessageBody: '{"n":1}' }, { Id: "2", MessageBody: '{"n":2}', MessageAttributes: { kind: { DataType: "String", StringValue: "x" } } }] }));
     const topic = rec.estate.arn("topic", "bx-batch-status");
     await clients.sns.send(new PublishCommand({ TopicArn: topic, Subject: "BatchValidated", Message: '{"batchId":"BX-1"}', MessageAttributes: { status: { DataType: "String", StringValue: "VALIDATED" } } }));
@@ -317,7 +317,7 @@ test("a function that hard-codes a logical name fails even when it swallows the 
 
 test("index names are literal; table names still must not be (H10)", async () => {
   const { rec, env, clients } = newRecorder("stuck-batch");
-  const query = (extra) => clients.dynamoDocument.send(new QueryCommand({ TableName: env.BATCHES_TABLE, IndexName: STATUS_INDEX, KeyConditionExpression: "#s = :s", ExpressionAttributeNames: { "#s": "status" }, ExpressionAttributeValues: { ":s": "RELEASED" }, ...extra }));
+  const query = (extra) => clients.dynamoDocument.send(new QueryCommand({ TableName: env.BATCHES_TABLE_NAME, IndexName: STATUS_INDEX, KeyConditionExpression: "#s = :s", ExpressionAttributeNames: { "#s": "status" }, ExpressionAttributeValues: { ":s": "RELEASED" }, ...extra }));
   await rec.invoke({ function: "bx-status-reconciler", input: "stuck-batch/bx-status-reconciler/01" }, () => query());
   assert.equal(STATUS_INDEX, "status-index");
   assert.equal(rec.violations.length, 0);
@@ -329,13 +329,13 @@ test("index names are literal; table names still must not be (H10)", async () =>
 
 test("anything the recorder can't record is refused", async () => {
   const cases = {
-    "an unsupported command": (c, env) => c.dynamoDocument.send(new ScanCommand({ TableName: env.BATCHES_TABLE })),
-    "a FilterExpression": (c, env) => c.dynamoDocument.send(new QueryCommand({ TableName: env.BATCHES_TABLE, IndexName: STATUS_INDEX, KeyConditionExpression: "#s = :s", FilterExpression: "version > :v", ExpressionAttributeNames: { "#s": "status" }, ExpressionAttributeValues: { ":s": "A", ":v": 1 } })),
+    "an unsupported command": (c, env) => c.dynamoDocument.send(new ScanCommand({ TableName: env.BATCHES_TABLE_NAME })),
+    "a FilterExpression": (c, env) => c.dynamoDocument.send(new QueryCommand({ TableName: env.BATCHES_TABLE_NAME, IndexName: STATUS_INDEX, KeyConditionExpression: "#s = :s", FilterExpression: "version > :v", ExpressionAttributeNames: { "#s": "status" }, ExpressionAttributeValues: { ":s": "A", ":v": 1 } })),
     "a SQS body that isn't JSON": (c, env) => c.sqs.send(new SendMessageCommand({ QueueUrl: env.VALIDATE_QUEUE_URL, MessageBody: "plain text" })),
     "an unknown hand-off target": (c) => c.lambda.send(new InvokeCommand({ FunctionName: "opaque-bx-other", InvocationType: "Event", Payload: "{}" })),
     "a SNS publish without an event type": (c, env, rec) => c.sns.send(new PublishCommand({ TopicArn: rec.estate.arn("topic", "bx-batch-status"), Message: "{}" })),
-    "a batch write of a delete request": (c, env) => c.dynamoDocument.send(new BatchWriteCommand({ RequestItems: { [env.BATCHES_TABLE]: [{ DeleteRequest: { Key: { batchId: "x" } } }] } })),
-    "an update expression outside the subset": (c, env) => c.dynamoDocument.send(new UpdateCommand({ TableName: env.BATCHES_TABLE, Key: { batchId: "x" }, UpdateExpression: "REMOVE a" })),
+    "a batch write of a delete request": (c, env) => c.dynamoDocument.send(new BatchWriteCommand({ RequestItems: { [env.BATCHES_TABLE_NAME]: [{ DeleteRequest: { Key: { batchId: "x" } } }] } })),
+    "an update expression outside the subset": (c, env) => c.dynamoDocument.send(new UpdateCommand({ TableName: env.BATCHES_TABLE_NAME, Key: { batchId: "x" }, UpdateExpression: "REMOVE a" })),
     "a command that isn't an SDK command": (c) => c.sqs.send({ input: {} }),
     "a hand-off with no handler": (c, env) => c.lambda.send(new InvokeCommand({ FunctionName: env.NOTIFY_FUNCTION_ARN, InvocationType: "RequestResponse", Payload: "{}" })),
   };
@@ -351,7 +351,7 @@ test("a query that isn't followed to its last page is a violation", async () => 
   const dynamo = new InMemoryDynamo({ pageSize: 1 });
   const { rec, env, clients } = newRecorder("stuck-batch", { dynamo });
   dynamo.seed("bx-batches", [{ batchId: "BX-1", status: "RELEASED", updatedAt: "a" }, { batchId: "BX-2", status: "RELEASED", updatedAt: "b" }]);
-  const query = (startKey) => clients.dynamoDocument.send(new QueryCommand({ TableName: env.BATCHES_TABLE, IndexName: STATUS_INDEX, KeyConditionExpression: "#s = :s", ExpressionAttributeNames: { "#s": "status" }, ExpressionAttributeValues: { ":s": "RELEASED" }, ExclusiveStartKey: startKey }));
+  const query = (startKey) => clients.dynamoDocument.send(new QueryCommand({ TableName: env.BATCHES_TABLE_NAME, IndexName: STATUS_INDEX, KeyConditionExpression: "#s = :s", ExpressionAttributeNames: { "#s": "status" }, ExpressionAttributeValues: { ":s": "RELEASED" }, ExclusiveStartKey: startKey }));
   await assert.rejects(rec.invoke({ function: "bx-status-reconciler", input: "stuck-batch/bx-status-reconciler/01" }, () => query()), /wasn't followed to its last page/);
 });
 

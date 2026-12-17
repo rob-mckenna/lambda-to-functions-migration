@@ -41,7 +41,8 @@ import software.amazon.awssdk.services.sqs.model.SendMessageRequest;
  * <p>They follow the seam the migrated functions use. A public no-arg constructor wires the real clients and
  * {@code System.getenv()}; a package-private constructor takes the clients, the environment and a clock, which is what a
  * test calls. {@code handleRequest(event, Context)} is the same either way. The index name is literal, as in the
- * template's table definition; table, queue, bucket and topic names come from the environment.
+ * template's table definition; every other resource (tables, queues, buckets, the topic, the secret, the notify function
+ * and the partner endpoint) reaches the function through the environment.
  */
 final class ReferenceFunctions {
     static final String NOW = "2026-12-17T00:30:00Z";
@@ -50,9 +51,9 @@ final class ReferenceFunctions {
     record Env(String stagedBucket, String validateQueueUrl, String batchesTable, String notifyFunctionArn, int stuckBatchHours) {
         static Env from(Map<String, String> environment) {
             return new Env(
-                    environment.get("STAGED_BUCKET"),
+                    environment.get("STAGED_BUCKET_NAME"),
                     environment.get("VALIDATE_QUEUE_URL"),
-                    environment.get("BATCHES_TABLE"),
+                    environment.get("BATCHES_TABLE_NAME"),
                     environment.get("NOTIFY_FUNCTION_ARN"),
                     Integer.parseInt(environment.get("STUCK_BATCH_HOURS")));
         }
@@ -60,9 +61,9 @@ final class ReferenceFunctions {
         /** The environment the template gives a function, with opaque names. */
         static Map<String, String> environmentOf(Estate estate) {
             return Map.of(
-                    "STAGED_BUCKET", estate.name("bucket", "bx-staged"),
+                    "STAGED_BUCKET_NAME", estate.name("bucket", "bx-staged"),
                     "VALIDATE_QUEUE_URL", estate.url("queue", "bx-validate"),
-                    "BATCHES_TABLE", estate.name("table", "bx-batches"),
+                    "BATCHES_TABLE_NAME", estate.name("table", "bx-batches"),
                     "NOTIFY_FUNCTION_ARN", estate.arn("function", "bx-notify-sender"),
                     "STUCK_BATCH_HOURS", "24");
         }
