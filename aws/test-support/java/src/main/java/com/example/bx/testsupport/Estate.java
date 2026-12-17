@@ -4,6 +4,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
@@ -27,6 +28,9 @@ public final class Estate {
             "bx-records", List.of("batchId", "recordId"));
 
     private static final Pattern ACCOUNT_LIKE = Pattern.compile("(?<![\\w.])\\d{12}(?!\\w)");
+
+    /** Index names are part of the table definition and appear literally; an opaque alias stays optional. */
+    static final Set<String> LITERAL_KINDS = Set.of("index");
 
     private final Map<String, Map<String, String>> maps = new HashMap<>();
     private final Map<String, Map<String, String>> forms = new HashMap<>();
@@ -53,7 +57,7 @@ public final class Estate {
             add("table", logical, form("name", "opaque-" + logical, "arn", "arn:aws:dynamodb:" + region + ":ACCOUNT_ID:table/opaque-" + logical));
         }
         for (String logical : LOGICAL.get("index")) {
-            add("index", logical, form("name", "opaque-" + logical));
+            add("index", logical, form("name", logical));
         }
         for (String logical : LOGICAL.get("secret")) {
             String flat = logical.replace("/", "-");
@@ -85,7 +89,7 @@ public final class Estate {
         if (!LOGICAL.getOrDefault(kind, List.of()).contains(logical)) {
             throw new IllegalArgumentException("unknown " + kind + " \"" + logical + "\"");
         }
-        if (LOGICAL.get(kind).contains(value)) {
+        if (LOGICAL.get(kind).contains(value) && !LITERAL_KINDS.contains(kind)) {
             throw new IllegalArgumentException("opaque " + kind + " value \"" + value + "\" equals a logical name");
         }
         if (ACCOUNT_LIKE.matcher(value).find()) {

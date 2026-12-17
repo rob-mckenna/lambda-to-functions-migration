@@ -67,6 +67,28 @@ class RecorderTest {
     }
 
     @Test
+    void aLiteralIndexNamePassesButALiteralTableNameStillFails() throws Exception {
+        inReconciler(() -> clients.dynamoDb().query(QueryRequest.builder()
+                .tableName(rec.estate().name("table", "bx-batches"))
+                .indexName("status-index")
+                .keyConditionExpression("#s = :s")
+                .expressionAttributeNames(Map.of("#s", "status"))
+                .expressionAttributeValues(Map.of(":s", s("RELEASED")))
+                .build()));
+        assertTrue(rec.violations().isEmpty(), rec.violations().toString());
+
+        EffectsRecorder literalTable = new EffectsRecorder(SCENARIO);
+        RecorderViolation violation = assertThrows(RecorderViolation.class, () -> literalTable.invoke("bx-status-reconciler", RECONCILER, () -> literalTable.clients().dynamoDb().query(QueryRequest.builder()
+                .tableName("bx-batches")
+                .indexName("status-index")
+                .keyConditionExpression("#s = :s")
+                .expressionAttributeNames(Map.of("#s", "status"))
+                .expressionAttributeValues(Map.of(":s", s("RELEASED")))
+                .build())));
+        assertTrue(violation.getMessage().contains("H10"), violation.getMessage());
+    }
+
+    @Test
     void anUnsupportedCallIsAViolation() {
         RecorderViolation violation = assertThrows(RecorderViolation.class, () -> inReconciler(
                 () -> clients.dynamoDb().deleteItem(DeleteItemRequest.builder().tableName(rec.estate().name("table", "bx-batches")).build())));
@@ -94,7 +116,7 @@ class RecorderTest {
         RecorderViolation violation = assertThrows(RecorderViolation.class, () -> paged.invoke("bx-status-reconciler", RECONCILER, () -> {
             paged.clients().dynamoDb().query(QueryRequest.builder()
                     .tableName(paged.estate().name("table", "bx-batches"))
-                    .indexName(paged.estate().name("index", "status-index"))
+                    .indexName(ReferenceFunctions.STATUS_INDEX)
                     .keyConditionExpression("#s = :s")
                     .expressionAttributeNames(Map.of("#s", "status"))
                     .expressionAttributeValues(Map.of(":s", s("RECEIVED")))

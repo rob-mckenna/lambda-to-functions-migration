@@ -19,6 +19,7 @@
     <mockito.version>5.25.0</mockito.version>
     <jackson.version>2.23.1</jackson.version>
     <aws-sdk.version>2.61.2</aws-sdk.version>
+    <lambda-core.version>1.4.1</lambda-core.version>
     <maven-compiler-plugin.version>3.15.0</maven-compiler-plugin.version>
     <maven-surefire-plugin.version>3.6.1</maven-surefire-plugin.version>
     <maven-clean-plugin.version>3.2.0</maven-clean-plugin.version>
@@ -67,6 +68,12 @@
       <groupId>org.mockito</groupId>
       <artifactId>mockito-core</artifactId>
       <version>${mockito.version}</version>
+    </dependency>
+    <dependency>
+      <groupId>com.amazonaws</groupId>
+      <artifactId>aws-lambda-java-core</artifactId>
+      <version>${lambda-core.version}</version>
+      <scope>test</scope>
     </dependency>
     <dependency>
       <groupId>org.junit.jupiter</groupId>

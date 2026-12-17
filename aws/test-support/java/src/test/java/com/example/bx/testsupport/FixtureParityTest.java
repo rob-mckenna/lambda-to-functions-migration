@@ -60,9 +60,10 @@ class FixtureParityTest {
 
     private static void runSplitter(EffectsRecorder rec, String input, String file) throws Exception {
         Clients clients = rec.clients().seedObject("bx-landing", "incoming/BX-601104.dat", file);
-        ReferenceFunctions.Env env = ReferenceFunctions.Env.of(rec.estate());
+        ReferenceFunctions.IntakeSplitter splitter = new ReferenceFunctions.IntakeSplitter(
+                clients.s3(), clients.sqs(), clients.dynamoDb(), ReferenceFunctions.Env.environmentOf(rec.estate()), ReferenceFunctions.fixedClock());
         rec.invoke("bx-intake-splitter", input, () -> {
-            ReferenceFunctions.splitter(clients.s3(), clients.sqs(), clients.dynamoDb(), env, splitterEvent(rec.estate()));
+            splitter.handleRequest(splitterEvent(rec.estate()), null);
             return null;
         });
     }
@@ -98,10 +99,11 @@ class FixtureParityTest {
         rec.handoffs("bx-notify-sender", List.of("stuck-batch/bx-notify-sender/01", "stuck-batch/bx-notify-sender/02"),
                 payload -> Canonical.object().put("receiptId", "rcpt-" + payload.get("batchId").asText()));
         Clients clients = rec.clients();
-        ReferenceFunctions.Env env = ReferenceFunctions.Env.of(rec.estate());
+        ReferenceFunctions.StatusReconciler reconciler = new ReferenceFunctions.StatusReconciler(
+                clients.dynamoDb(), clients.lambda(), ReferenceFunctions.Env.environmentOf(rec.estate()), ReferenceFunctions.fixedClock());
         try (AutoCloseable restore = rec.captureOutput()) {
             rec.invoke("bx-status-reconciler", "stuck-batch/bx-status-reconciler/01", () -> {
-                ReferenceFunctions.reconciler(clients.dynamoDb(), clients.lambda(), env, java.time.Instant.parse(ReferenceFunctions.NOW));
+                reconciler.handleRequest(Canonical.object(), null);
                 return null;
             });
         }

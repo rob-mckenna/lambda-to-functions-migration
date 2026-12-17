@@ -73,6 +73,9 @@ class NormalizationTest {
     void opaqueValuesNeverEqualLogicalNamesOrCarryAnAccountNumber() {
         Estate estate = new Estate();
         for (var kind : Estate.LOGICAL.entrySet()) {
+            if (Estate.LITERAL_KINDS.contains(kind.getKey())) {
+                continue;
+            }
             for (String logical : kind.getValue()) {
                 for (String form : new String[] {estate.name(kind.getKey(), logical), estate.arn(kind.getKey(), logical), estate.url(kind.getKey(), logical)}) {
                     if (form != null) {
@@ -83,6 +86,7 @@ class NormalizationTest {
             }
         }
         assertThrows(IllegalArgumentException.class, () -> estate.alias("bucket", "bx-staged", "bx-staged"));
+        assertEquals("status-index", estate.name("index", "status-index"));
         assertThrows(IllegalArgumentException.class, () -> estate.alias("bucket", "bx-staged", "bucket-" + "1234" + "56789012"));
     }
 }
