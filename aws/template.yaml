@@ -2,15 +2,13 @@ AWSTemplateFormatVersion: "2010-09-09"
 Transform: AWS::Serverless-2016-10-31
 Description: >-
   Synthetic Batch Exchange estate (prefix bx): six Lambda functions, three buckets, queues, a topic, two tables,
-  a placeholder secret and an hourly schedule. Source estate for the Lambda-to-Azure-Functions migration lab.
-  Never deployed by the lab; validated offline.
+  a placeholder secret and an hourly schedule.
 
 # Authoring rules for this file (tests/scripts/template-assertions.test.mjs parses it without a YAML library):
 # block-style maps and lists, no anchors, no multi-line flow collections, no `|` literal blocks (`>-` folded text is
 # fine). Intrinsics use the short form (!Ref, !GetAtt, !Sub with a quoted string).
 #
-# CodeUri and Handler values assume the layout the function work items (#24 to #29) create under
-# aws/functions/<function-name>/.
+# CodeUri values are relative to this file: aws/functions/<function-name>/.
 
 Parameters:
   NamePrefix:
@@ -39,14 +37,12 @@ Parameters:
 
 Globals:
   Function:
-    # H11: X-Ray active tracing for every function.
+    # X-Ray active tracing for every function.
     Tracing: Active
-    # H09 and §4.3 Network: every function is VPC-attached through the two parameters above.
+    # Every function is VPC-attached through the two parameters above.
     VpcConfig:
       SubnetIds: !Ref VpcSubnetIds
       SecurityGroupIds: !Ref VpcSecurityGroupIds
-    Architectures:
-      - arm64
     Timeout: 30
     MemorySize: 512
 
@@ -195,7 +191,6 @@ Resources:
       MessageRetentionPeriod: 1209600
       SqsManagedSseEnabled: true
 
-  # H02: the DLQ after three receives.
   ValidateQueue:
     Type: AWS::SQS::Queue
     Properties:
@@ -230,7 +225,7 @@ Resources:
       MessageRetentionPeriod: 1209600
       SqsManagedSseEnabled: true
 
-  # H06: the on-failure destination of bx-notify-sender's asynchronous invokes.
+  # On-failure destination of bx-notify-sender's asynchronous invokes.
   NotifyDlq:
     Type: AWS::SQS::Queue
     Properties:
@@ -280,7 +275,7 @@ Resources:
                 aws:SourceArn: !Ref BatchStatusTopic
 
   # ---------------------------------------------------------------------------------------------------------------
-  # SNS. H01: raw message delivery is off, so the SQS body is the SNS envelope.
+  # SNS. Raw message delivery is off on both subscriptions, so the SQS body is the SNS envelope.
   # ---------------------------------------------------------------------------------------------------------------
   BatchStatusTopic:
     Type: AWS::SNS::Topic
@@ -310,7 +305,7 @@ Resources:
   # ---------------------------------------------------------------------------------------------------------------
   # DynamoDB (on demand, encrypted at rest by default).
   # status-index is keyed by status and updatedAt (an ISO 8601 string), so the reconciler's age test is a key
-  # condition on updatedAt, not a filter (decision DP-2).
+  # condition on updatedAt, not a filter.
   # ---------------------------------------------------------------------------------------------------------------
   BatchesTable:
     Type: AWS::DynamoDB::Table
@@ -359,7 +354,7 @@ Resources:
           KeyType: RANGE
 
   # ---------------------------------------------------------------------------------------------------------------
-  # Secrets Manager. Placeholder value only; nothing in the lab calls a real partner.
+  # Secrets Manager. Placeholder value only; not a real credential.
   # ---------------------------------------------------------------------------------------------------------------
   PartnerApiSecret:
     Type: AWS::SecretsManager::Secret
@@ -369,7 +364,8 @@ Resources:
       SecretString: '{"apiKey":"PLACEHOLDER"}'
 
   # ---------------------------------------------------------------------------------------------------------------
-  # Log groups, one per function, so the roles can be scoped to their own group (no logs:CreateLogGroup).
+  # Log groups, one per function, declared here so each role can be scoped to its own group and needs no
+  # logs:CreateLogGroup.
   # ---------------------------------------------------------------------------------------------------------------
   IntakeSplitterLogGroup:
     Type: AWS::Logs::LogGroup
@@ -408,14 +404,15 @@ Resources:
       RetentionInDays: 14
 
   # ---------------------------------------------------------------------------------------------------------------
-  # IAM: one execution role per function. Every role has the same three non-resource-scoped items, and each of them
-  # is required by AWS:
-  #   * AWSLambdaVPCAccessExecutionRole (managed): the network-interface actions have no resource-level scoping for
-  #     Describe*, so AWS defines the policy with Resource "*". Needed because every function is VPC-attached.
-  #   * xray:PutTraceSegments and xray:PutTelemetryRecords on "*": X-Ray does not support resource-level
-  #     permissions for these two actions. Needed for Tracing: Active.
+  # IAM: one execution role per function, with inline statements only (no managed policies). Every role has:
+  #   * logs:CreateLogStream and logs:PutLogEvents on the function's own log group only.
+  #   * The EC2 network-interface actions Lambda needs to attach a function to a VPC, on "*": AWS requires
+  #     Resource "*" for them. An explicit Deny on the same actions applies when the caller is the function itself
+  #     (lambda:SourceFunctionArn), so function code cannot use them; the Lambda service is not affected. The ARN in
+  #     that condition is built with !Sub because !GetAtt on the function would make the role and function circular.
+  #   * xray:PutTraceSegments and xray:PutTelemetryRecords on "*": X-Ray has no resource-level permissions for
+  #     these two actions. Needed for Tracing: Active.
   # Everything else is scoped to one resource. Nothing grants an action wildcard.
-  # This table becomes the RBAC mapping in the assessment.
   # ---------------------------------------------------------------------------------------------------------------
   IntakeSplitterRole:
     Type: AWS::IAM::Role
@@ -427,8 +424,6 @@ Resources:
             Principal:
               Service: lambda.amazonaws.com
             Action: sts:AssumeRole
-      ManagedPolicyArns:
-        - !Sub "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"
       Policies:
         - PolicyName: bx-intake-splitter
           PolicyDocument:
@@ -440,6 +435,30 @@ Resources:
                   - logs:CreateLogStream
                   - logs:PutLogEvents
                 Resource: !GetAtt IntakeSplitterLogGroup.Arn
+              - Sid: ManageVpcNetworkInterfaces
+                Effect: Allow
+                Action:
+                  - ec2:CreateNetworkInterface
+                  - ec2:DescribeNetworkInterfaces
+                  - ec2:DescribeSubnets
+                  - ec2:DeleteNetworkInterface
+                  - ec2:AssignPrivateIpAddresses
+                  - ec2:UnassignPrivateIpAddresses
+                Resource: "*"
+              - Sid: DenyNetworkInterfaceActionsToFunctionCode
+                Effect: Deny
+                Action:
+                  - ec2:CreateNetworkInterface
+                  - ec2:DeleteNetworkInterface
+                  - ec2:DescribeNetworkInterfaces
+                  - ec2:DescribeSubnets
+                  - ec2:DetachNetworkInterface
+                  - ec2:AssignPrivateIpAddresses
+                  - ec2:UnassignPrivateIpAddresses
+                Resource: "*"
+                Condition:
+                  ArnEquals:
+                    lambda:SourceFunctionArn: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${NamePrefix}-intake-splitter"
               - Sid: XRayTracing
                 Effect: Allow
                 Action:
@@ -486,8 +505,6 @@ Resources:
             Principal:
               Service: lambda.amazonaws.com
             Action: sts:AssumeRole
-      ManagedPolicyArns:
-        - !Sub "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"
       Policies:
         - PolicyName: bx-record-validator
           PolicyDocument:
@@ -499,6 +516,30 @@ Resources:
                   - logs:CreateLogStream
                   - logs:PutLogEvents
                 Resource: !GetAtt RecordValidatorLogGroup.Arn
+              - Sid: ManageVpcNetworkInterfaces
+                Effect: Allow
+                Action:
+                  - ec2:CreateNetworkInterface
+                  - ec2:DescribeNetworkInterfaces
+                  - ec2:DescribeSubnets
+                  - ec2:DeleteNetworkInterface
+                  - ec2:AssignPrivateIpAddresses
+                  - ec2:UnassignPrivateIpAddresses
+                Resource: "*"
+              - Sid: DenyNetworkInterfaceActionsToFunctionCode
+                Effect: Deny
+                Action:
+                  - ec2:CreateNetworkInterface
+                  - ec2:DeleteNetworkInterface
+                  - ec2:DescribeNetworkInterfaces
+                  - ec2:DescribeSubnets
+                  - ec2:DetachNetworkInterface
+                  - ec2:AssignPrivateIpAddresses
+                  - ec2:UnassignPrivateIpAddresses
+                Resource: "*"
+                Condition:
+                  ArnEquals:
+                    lambda:SourceFunctionArn: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${NamePrefix}-record-validator"
               - Sid: XRayTracing
                 Effect: Allow
                 Action:
@@ -512,6 +553,11 @@ Resources:
                   - sqs:DeleteMessage
                   - sqs:GetQueueAttributes
                 Resource: !GetAtt ValidateQueue.Arn
+              - Sid: ReadStagedParts
+                Effect: Allow
+                Action:
+                  - s3:GetObject
+                Resource: !Sub "${StagedBucket.Arn}/*"
               - Sid: WriteRecords
                 Effect: Allow
                 Action:
@@ -533,8 +579,6 @@ Resources:
             Principal:
               Service: lambda.amazonaws.com
             Action: sts:AssumeRole
-      ManagedPolicyArns:
-        - !Sub "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"
       Policies:
         - PolicyName: bx-status-publisher
           PolicyDocument:
@@ -546,6 +590,30 @@ Resources:
                   - logs:CreateLogStream
                   - logs:PutLogEvents
                 Resource: !GetAtt StatusPublisherLogGroup.Arn
+              - Sid: ManageVpcNetworkInterfaces
+                Effect: Allow
+                Action:
+                  - ec2:CreateNetworkInterface
+                  - ec2:DescribeNetworkInterfaces
+                  - ec2:DescribeSubnets
+                  - ec2:DeleteNetworkInterface
+                  - ec2:AssignPrivateIpAddresses
+                  - ec2:UnassignPrivateIpAddresses
+                Resource: "*"
+              - Sid: DenyNetworkInterfaceActionsToFunctionCode
+                Effect: Deny
+                Action:
+                  - ec2:CreateNetworkInterface
+                  - ec2:DeleteNetworkInterface
+                  - ec2:DescribeNetworkInterfaces
+                  - ec2:DescribeSubnets
+                  - ec2:DetachNetworkInterface
+                  - ec2:AssignPrivateIpAddresses
+                  - ec2:UnassignPrivateIpAddresses
+                Resource: "*"
+                Condition:
+                  ArnEquals:
+                    lambda:SourceFunctionArn: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${NamePrefix}-status-publisher"
               - Sid: XRayTracing
                 Effect: Allow
                 Action:
@@ -576,8 +644,6 @@ Resources:
             Principal:
               Service: lambda.amazonaws.com
             Action: sts:AssumeRole
-      ManagedPolicyArns:
-        - !Sub "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"
       Policies:
         - PolicyName: bx-release-router
           PolicyDocument:
@@ -589,6 +655,30 @@ Resources:
                   - logs:CreateLogStream
                   - logs:PutLogEvents
                 Resource: !GetAtt ReleaseRouterLogGroup.Arn
+              - Sid: ManageVpcNetworkInterfaces
+                Effect: Allow
+                Action:
+                  - ec2:CreateNetworkInterface
+                  - ec2:DescribeNetworkInterfaces
+                  - ec2:DescribeSubnets
+                  - ec2:DeleteNetworkInterface
+                  - ec2:AssignPrivateIpAddresses
+                  - ec2:UnassignPrivateIpAddresses
+                Resource: "*"
+              - Sid: DenyNetworkInterfaceActionsToFunctionCode
+                Effect: Deny
+                Action:
+                  - ec2:CreateNetworkInterface
+                  - ec2:DeleteNetworkInterface
+                  - ec2:DescribeNetworkInterfaces
+                  - ec2:DescribeSubnets
+                  - ec2:DetachNetworkInterface
+                  - ec2:AssignPrivateIpAddresses
+                  - ec2:UnassignPrivateIpAddresses
+                Resource: "*"
+                Condition:
+                  ArnEquals:
+                    lambda:SourceFunctionArn: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${NamePrefix}-release-router"
               - Sid: XRayTracing
                 Effect: Allow
                 Action:
@@ -628,8 +718,6 @@ Resources:
             Principal:
               Service: lambda.amazonaws.com
             Action: sts:AssumeRole
-      ManagedPolicyArns:
-        - !Sub "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"
       Policies:
         - PolicyName: bx-notify-sender
           PolicyDocument:
@@ -641,6 +729,30 @@ Resources:
                   - logs:CreateLogStream
                   - logs:PutLogEvents
                 Resource: !GetAtt NotifySenderLogGroup.Arn
+              - Sid: ManageVpcNetworkInterfaces
+                Effect: Allow
+                Action:
+                  - ec2:CreateNetworkInterface
+                  - ec2:DescribeNetworkInterfaces
+                  - ec2:DescribeSubnets
+                  - ec2:DeleteNetworkInterface
+                  - ec2:AssignPrivateIpAddresses
+                  - ec2:UnassignPrivateIpAddresses
+                Resource: "*"
+              - Sid: DenyNetworkInterfaceActionsToFunctionCode
+                Effect: Deny
+                Action:
+                  - ec2:CreateNetworkInterface
+                  - ec2:DeleteNetworkInterface
+                  - ec2:DescribeNetworkInterfaces
+                  - ec2:DescribeSubnets
+                  - ec2:DetachNetworkInterface
+                  - ec2:AssignPrivateIpAddresses
+                  - ec2:UnassignPrivateIpAddresses
+                Resource: "*"
+                Condition:
+                  ArnEquals:
+                    lambda:SourceFunctionArn: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${NamePrefix}-notify-sender"
               - Sid: XRayTracing
                 Effect: Allow
                 Action:
@@ -674,8 +786,6 @@ Resources:
             Principal:
               Service: lambda.amazonaws.com
             Action: sts:AssumeRole
-      ManagedPolicyArns:
-        - !Sub "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"
       Policies:
         - PolicyName: bx-status-reconciler
           PolicyDocument:
@@ -687,6 +797,30 @@ Resources:
                   - logs:CreateLogStream
                   - logs:PutLogEvents
                 Resource: !GetAtt StatusReconcilerLogGroup.Arn
+              - Sid: ManageVpcNetworkInterfaces
+                Effect: Allow
+                Action:
+                  - ec2:CreateNetworkInterface
+                  - ec2:DescribeNetworkInterfaces
+                  - ec2:DescribeSubnets
+                  - ec2:DeleteNetworkInterface
+                  - ec2:AssignPrivateIpAddresses
+                  - ec2:UnassignPrivateIpAddresses
+                Resource: "*"
+              - Sid: DenyNetworkInterfaceActionsToFunctionCode
+                Effect: Deny
+                Action:
+                  - ec2:CreateNetworkInterface
+                  - ec2:DeleteNetworkInterface
+                  - ec2:DescribeNetworkInterfaces
+                  - ec2:DescribeSubnets
+                  - ec2:DetachNetworkInterface
+                  - ec2:AssignPrivateIpAddresses
+                  - ec2:UnassignPrivateIpAddresses
+                Resource: "*"
+                Condition:
+                  ArnEquals:
+                    lambda:SourceFunctionArn: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${NamePrefix}-status-reconciler"
               - Sid: XRayTracing
                 Effect: Allow
                 Action:
@@ -713,13 +847,13 @@ Resources:
                 Action:
                   - lambda:InvokeFunction
                 Resource: !GetAtt NotifySenderFunction.Arn
-              # No cloudwatch:PutMetricData: the BatchExchange metrics (decision DP-4) go out as EMF log lines, and
+              # No cloudwatch:PutMetricData: the BatchExchange metrics go out as EMF log lines, and
               # CloudWatch reads those from the log group the role already writes to. If a direct PutMetricData call
               # is ever added, scope it with the condition cloudwatch:namespace = BatchExchange.
 
   # ---------------------------------------------------------------------------------------------------------------
-  # Functions. Handler and CodeUri values assume the layout the function work items (#24 to #29) create.
-  # Environment variables carry every ARN, queue URL, table name and bucket name (H10); nothing is hard-coded.
+  # Functions. CodeUri is relative to this file.
+  # Environment variables carry every ARN, queue URL, table name and bucket name; nothing is hard-coded.
   # ---------------------------------------------------------------------------------------------------------------
   IntakeSplitterFunction:
     Type: AWS::Serverless::Function
@@ -744,14 +878,11 @@ Resources:
           Properties:
             Queue: !GetAtt IntakeQueue.Arn
             BatchSize: 1
-            FunctionResponseTypes:
-              - ReportBatchItemFailures
 
-  # H13 and N-07 (product-owner decision A): nodejs20.x stays on purpose as the realistic legacy runtime that
-  # participants upgrade during the migration. Node.js 20 is past its Lambda deprecation date, so cfn-lint reports
-  # the deprecated-runtime rule for this function and for bx-notify-sender: W2531 now, and E2531 once Lambda blocks
-  # creation of nodejs20.x functions. The ignore below is scoped to those two resources and to that rule pair, so any
-  # other lint finding still fails. Remove it if the estate is ever moved to a supported runtime.
+  # Node.js 20 is past its Lambda deprecation date, so cfn-lint reports the deprecated-runtime rule for this function
+  # and for bx-notify-sender: W2531 now, and E2531 once Lambda blocks creation of nodejs20.x functions. These two
+  # functions keep the runtime. The ignore below is scoped to those two resources and to that rule pair, so any
+  # other lint finding still fails.
   RecordValidatorFunction:
     Type: AWS::Serverless::Function
     Metadata:
@@ -781,7 +912,7 @@ Resources:
           Properties:
             Queue: !GetAtt ValidateQueue.Arn
             BatchSize: 10
-            # H02: the partial batch response (batchItemFailures).
+            # Partial batch response (batchItemFailures).
             FunctionResponseTypes:
               - ReportBatchItemFailures
 
@@ -807,7 +938,7 @@ Resources:
             Stream: !GetAtt BatchesTable.StreamArn
             StartingPosition: TRIM_HORIZON
             BatchSize: 10
-            # H03: TTL expiry arrives as REMOVE; INSERT events are not needed.
+            # TTL expiry arrives as REMOVE; INSERT events are not needed.
             FilterCriteria:
               Filters:
                 - Pattern: '{"eventName":["MODIFY","REMOVE"]}'
@@ -842,10 +973,8 @@ Resources:
           Properties:
             Queue: !GetAtt ReleaseQueue.Arn
             BatchSize: 10
-            FunctionResponseTypes:
-              - ReportBatchItemFailures
 
-  # H13 and N-07: nodejs20.x on purpose; see the note above RecordValidatorFunction.
+  # Node.js 20 on purpose; see the note above RecordValidatorFunction.
   NotifySenderFunction:
     Type: AWS::Serverless::Function
     Metadata:
@@ -870,7 +999,7 @@ Resources:
           PARTNER_API_SECRET_ARN: !Ref PartnerApiSecret
           POWERTOOLS_SERVICE_NAME: bx-notify-sender
           POWERTOOLS_LOG_LEVEL: INFO
-      # H06: asynchronous invokes retry twice, then go to bx-notify-dlq.
+      # Asynchronous invokes retry twice, then go to bx-notify-dlq.
       EventInvokeConfig:
         MaximumRetryAttempts: 2
         DestinationConfig:
@@ -898,7 +1027,7 @@ Resources:
           STUCK_BATCH_HOURS: !Ref StuckBatchHours
           POWERTOOLS_SERVICE_NAME: bx-status-reconciler
           POWERTOOLS_LOG_LEVEL: INFO
-          # H11 and decision DP-4: metrics are emitted as EMF in this namespace.
+          # Metrics are emitted as EMF in this namespace.
           POWERTOOLS_METRICS_NAMESPACE: BatchExchange
       Events:
         HourlySchedule:
