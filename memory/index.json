@@ -448,5 +448,15 @@
     "status": "active",
     "createdAt": "2026-12-16T23:04:25.659Z",
     "updatedAt": "2026-12-16T23:04:25.659Z"
+  },
+  {
+    "id": "21e75065-caa9-4935-94e2-87da77dc46c7",
+    "class": "DECISION",
+    "loadGuidance": "ALWAYS",
+    "title": "Complexity rubric scoring rulings Q3-Q5",
+    "path": ".squad\\decisions\\inbox\\rob-mckenna-via-copilot-complexity-rubric-scoring-rulings-q3-q5-21e75065.md",
+    "status": "active",
+    "createdAt": "2026-12-17T01:27:17.260Z",
+    "updatedAt": "2026-12-17T01:27:17.260Z"
   }
 ]
