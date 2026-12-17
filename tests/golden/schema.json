@@ -95,7 +95,7 @@
     },
     "errorType": {
       "description": "A contract-level failure code, never a runtime exception class or a message. Each function maps its failures to one of these.",
-      "enum": ["MalformedFile", "PartnerTimeout", "PartnerError", "Unexpected"]
+      "enum": ["PartnerTimeout", "PartnerError", "Unexpected"]
     },
     "result": {
       "oneOf": [
@@ -311,12 +311,14 @@
         "target": { "const": "bx-notify-sender" },
         "mode": { "enum": ["async", "sync"] },
         "payload": { "$ref": "#/$defs/jsonObject" },
-        "response": { "$ref": "#/$defs/jsonObject" }
+        "response": { "$ref": "#/$defs/jsonObject" },
+        "errorType": { "description": "A sync hand-off whose sender threw: the caller sees this instead of a response.", "$ref": "#/$defs/errorType" }
       },
       "allOf": [
         {
           "if": { "properties": { "mode": { "const": "sync" } }, "required": ["mode"] },
-          "then": { "required": ["response"] }
+          "then": { "oneOf": [{ "required": ["response"] }, { "required": ["errorType"] }] },
+          "else": { "properties": { "errorType": false } }
         }
       ]
     },

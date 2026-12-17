@@ -55,6 +55,10 @@ function typeOf(value) {
 
 function check(sch, value, at, errors) {
   const fail = (message) => errors.push(`${at || "/"}: ${message}`);
+  if (typeof sch === "boolean") {
+    if (!sch) fail("not allowed");
+    return;
+  }
   for (const [keyword, arg] of Object.entries(sch)) {
     if (ANNOTATIONS.has(keyword)) continue;
     switch (keyword) {
@@ -229,6 +233,17 @@ test("the Azure counterparts section has one row for each of H01 to H13", () => 
   for (const row of rows) assert.ok(row.every((cell) => cell.length > 0), `${row[0]} has an empty cell`);
 });
 
+test("the design decisions section records DP-1 to DP-6, and the four bodies and their shared fields", () => {
+  const section = sectionBetween("## Design decisions", "## Azure counterparts");
+  const decisions = tableRows(section).filter((r) => /^DP-\d$/.test(r[0]));
+  assert.deepEqual(decisions.map((r) => r[0]), ["DP-1", "DP-2", "DP-3", "DP-4", "DP-5", "DP-6"]);
+  for (const row of decisions) assert.ok(row.every((cell) => cell.length > 0), `${row[0]} has an empty cell`);
+  const bodies = tableRows(section).filter((r) => /^(Part message|Batch status event|Release manifest|Notify payload)$/.test(r[0]));
+  assert.equal(bodies.length, 4);
+  assert.match(section, /Fields besides `schemaVersion` and `batchId`/);
+  assert.match(bodies.find((r) => r[0] === "Notify payload")[2], /idempotencyKey/);
+});
+
 test("every input id names its scenario's function, and each touched function has inputs numbered from 01", () => {
   assert.ok(inputs.length > 0);
   for (const input of inputs) {
@@ -324,6 +339,9 @@ test("schema accepts a document of the right shape (synthetic, not a golden file
   const withFailures = ttlPurge();
   withFailures.functions["bx-status-publisher"].invocations[0].result = { type: "success", failedMessages: ["m-1", "m-2"] };
   assert.deepEqual(validate(withFailures), []);
+  const failedHandoff = ttlPurge();
+  failedHandoff.functions["bx-status-publisher"].invocations[0].effects = [{ kind: "handoff.send", target: "bx-notify-sender", mode: "sync", payload: {}, errorType: "PartnerError" }];
+  assert.deepEqual(validate(failedHandoff), []);
 });
 
 test("schema rejects the realistic mistakes", () => {
@@ -362,6 +380,13 @@ test("schema rejects the realistic mistakes", () => {
     "a hand-off to an unknown target": (d) => {
       publisher(d).effects[0] = { kind: "handoff.send", target: "bx-notify-sender-arn", mode: "async", payload: {} };
     },
+    "an asynchronous hand-off that carries an error": (d) => {
+      publisher(d).effects[0] = { kind: "handoff.send", target: "bx-notify-sender", mode: "async", payload: {}, errorType: "PartnerTimeout" };
+    },
+    "a synchronous hand-off with both a response and an error": (d) => {
+      publisher(d).effects[0] = { kind: "handoff.send", target: "bx-notify-sender", mode: "sync", payload: {}, response: {}, errorType: "PartnerTimeout" };
+    },
+    "the retired MalformedFile error type": (d) => { publisher(d).result = { type: "error", errorType: "MalformedFile" }; },
   };
   for (const [name, mutate] of Object.entries(cases)) {
     const doc = ttlPurge();

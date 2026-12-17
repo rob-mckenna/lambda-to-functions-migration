@@ -28,10 +28,12 @@ below.
 
 | `errorType` | Meaning |
 |---|---|
-| `MalformedFile` | The input file failed validation and the function gave up on it |
 | `PartnerTimeout` | The partner API didn't answer within the timeout, on every attempt |
 | `PartnerError` | The partner API answered with a failure status that isn't retried or ran out of retries |
 | `Unexpected` | Any other failure |
+
+A function with a deterministic input fault (a malformed batch file) doesn't throw: the retry would fail the same
+way. It returns `success` and records the rejection as state (see the `malformed-trailer` scenario).
 
 **Invocation grouping.** An input id names the unit of work that was delivered, for example a batch of three queue
 messages. A platform may deliver that unit differently. The Azure Service Bus trigger delivers one message per
@@ -66,7 +68,10 @@ A write that a condition rejects is still an effect, with `outcome: "condition-f
 records its intent, not the resulting item: `attributes.set` holds assigned values and `attributes.increment` holds
 counter increments. This maps to Cosmos DB patch operations (`set` and `incr`) as well as to DynamoDB update
 expressions. A `put` records the whole item in `attributes`, and a `batch-put` records its `items`. The condition
-`not_exists` is a create that only succeeds when the item is absent.
+`not_exists` is a create that only succeeds when the item is absent. An `item.query` records its key condition in
+`key`, including a range test on the sort key, for example
+`{ "status": "RELEASED", "updatedAt": { "before": "<TIMESTAMP:1>" } }`: the age test is part of the key condition, not
+a filter applied after the read.
 
 ## Parity rules
 
@@ -76,14 +81,14 @@ how the Azure function achieves it.
 | `kind` | Parity compares | Not compared |
 |---|---|---|
 | `object.put` | Store, key, content digest | `contentType` |
-| `message.send` | Queue, body, attributes | Platform properties (message ID, delivery count, receipt handles) |
-| `event.publish` | Topic, event type, `status` attribute, body | Other platform properties; attributes are Service Bus application properties on Azure |
+| `message.send` | Queue, body, attributes | Platform properties (message ID, delivery count, receipt handles) and the platform envelope; the body is compared as the platform-neutral JSON described in the design decisions |
+| `event.publish` | Topic, event type, `status` attribute, body | Other platform properties and the platform envelope (the EventBridge detail wrapper, Service Bus and Event Grid metadata); attributes are Service Bus application properties on Azure |
 | `item.write` | Table, operation, key, the condition type, outcome, and the intent or items | `expectedVersion` (an Azure implementation may use an ETag instead of a `version` attribute), `unprocessedRetryRounds` (AWS-only), and Cosmos DB system properties (`id`, `_etag`, `_ts`, `_rid`) |
 | `item.query` | Table, key, item count, keys, and whether the query had more than one page | The exact `pages` count (Cosmos DB pages depend on `maxItemCount` and RU limits) |
 | `secret.read` | Secret id and count, when the implementation reads the secret at run time | **Allowed absent** on Azure when a Key Vault reference supplies the value; see below |
 | `http.call` | Everything | Nothing |
 | `handoff.send` | Target and payload | Mode and response; see below |
-| `metric.emit` | Name, value and dimensions, with units mapped (EMF `Count` is OpenTelemetry `1`) | Namespace |
+| `metric.emit` | Namespace, name, value and dimensions, with units mapped (EMF `Count` is OpenTelemetry `1`) | Nothing else |
 | `log.entry` | Level and correlation | Message text |
 
 **`secret.read` on Azure.** The reference design reads the partner API key through a Key Vault reference, so the
@@ -101,6 +106,12 @@ declared variances, not failures:
 - An effect that only exists because the caller received the response (for example the reconciler storing the
   receipt) is allowed to be absent from the caller. The callee may record it itself, and an extra effect on the
   callee that has no golden counterpart isn't compared.
+
+**A failed hand-off.** The sender throws on a failed partner call on both paths. On an `async` hand-off the
+platform's retries and failure destination apply to the sender, and the result is the sender's `error`. On a `sync`
+hand-off the caller sees the error: the effect has `errorType` instead of `response`, and the caller records no
+receipt, so the batch stays stuck for the next run. On the asynchronous Azure variant the caller never sees the
+error, and the same batch is found again by the next run. The shared idempotency key makes every retry safe.
 
 The scenario that depends on this lists it in [`../scenarios.md`](../scenarios.md).
 
@@ -139,8 +150,8 @@ Normalization makes AWS and Azure output comparable and keeps the files reviewab
    `<IDEMPOTENCY_KEY:n>`, `<MESSAGE_ID:n>` and `<TIMESTAMP:n>`. `n` starts at 1 and counts distinct values of that
    kind in order of first appearance, over the whole file, walking functions in the order of the catalogue, then
    invocations, then effects. The same value always gets the same token, so the file shows that an idempotency key is
-   reused across retries. Values that are authored fixture inputs (a batch ID in a seeded table, a message ID in a
-   hand-built event) stay literal.
+   reused across retries and that the key in the notify payload is the one sent to the partner. Values that are
+   authored fixture inputs (a batch ID in a seeded table, a message ID in a hand-built event) stay literal.
 3. **Time is injected.** Tests inject a fixed clock, so timestamps are tokens only where the value is still
    generated. Durations, jitter delays, backoff waits and request IDs are never recorded: retries show as numbered
    `http.call` attempts, not as waits.

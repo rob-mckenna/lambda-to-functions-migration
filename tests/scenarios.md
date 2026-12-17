@@ -7,7 +7,7 @@ machine-checkable shape is [`golden/schema.json`](golden/schema.json).
 
 **Status.** This file and the schema are the contract. The functions, the characterization tests and the golden
 files themselves come later, because effect values can only be captured from running code. Where the scenarios
-leave a design choice to the function, it is listed under [Open design points](#open-design-points) and the golden
+leave a design choice to the function, it is listed under [Design decisions](#design-decisions) and the golden
 file records the choice.
 
 **Test data.** Batch files come from the deterministic generator (`node data/generate.mjs`, see
@@ -129,15 +129,21 @@ Invariants (the golden file must show them):
 
 ### `malformed-trailer`
 
-The trailer's total doesn't match the file, so the splitter must refuse it before staging anything.
+The trailer's total doesn't match the file, so the splitter must refuse it before staging anything. The refusal is
+state, not a failure: the function returns `success`, so the message isn't retried or dead-lettered
+([decision DP-1](#design-decisions)).
 
 | Input id | Function | Delivered as | Content | Source |
 |---|---|---|---|---|
 | `malformed-trailer/bx-intake-splitter/01` | `bx-intake-splitter` | SQS record with one S3 `ObjectCreated` notification | The 10-record file with the trailer's total detail count changed from 10 to 11 (the per-action counts and the units total are untouched). Pre-state: `bx-batches` empty | authored |
 
-Invariants: no `object.put` to `bx-staged` and no `message.send` to `bx-validate`. What the function does with the
-rejected file (an error result or a success result plus a rejected batch item) is
-[open design point DP-1](#open-design-points).
+Invariants:
+
+- The result is `success` with no failed messages.
+- No `object.put` to `bx-staged`, no `message.send` to `bx-validate` and no `handoff.send`.
+- Two `item.write` effects on `bx-batches`, in this order: a `put` with `not_exists` that applies and creates the
+  batch item at status `RECEIVED`, then an `update` with `version_equals` that sets `status` to `REJECTED` and
+  `rejectReason` to `TRAILER_MISMATCH`.
 
 ### `duplicate-delivery`
 
@@ -194,12 +200,13 @@ Invariants:
 
 - Sender 01: at least two `http.call` effects with consecutive `attempt` numbers, the same `timeoutMs`, the outcome
   `timeout` and the same `<IDEMPOTENCY_KEY:1>` token; one `secret.read`; no receipt write and no `NOTIFIED`; the
-  result is `error` with `errorType` `PartnerTimeout`, so Lambda's asynchronous retries and the on-failure destination
-  apply ([hazard H06](#hazard-matrix)).
+  result is `error` with `errorType` `PartnerTimeout`: the sender throws, so the platform's retries and the failure
+  destination apply ([hazard H06](#hazard-matrix), [decision DP-5](#design-decisions)).
 - Sender 02: a `timeout` attempt followed by a `response` attempt with the same idempotency key token, then the
   receipt and `NOTIFIED` writes; the result is `success`.
-- The idempotency key is derived from the payload, so invocations 01 and 02 use the same `<IDEMPOTENCY_KEY:1>`
-  token (they share the same payload). Within one invocation, the retries reuse it too.
+- The idempotency key is deterministic from the batch id and the target, so invocations 01 and 02 use the same
+  `<IDEMPOTENCY_KEY:1>` token (they share the same batch). Within one invocation, the retries reuse it too, and it is
+  also the `idempotencyKey` in the notify payload.
 - Jitter delays are never recorded.
 
 ### `stuck-batch`
@@ -209,17 +216,25 @@ invoke.
 
 | Input id | Function | Delivered as | Content | Source |
 |---|---|---|---|---|
-| `stuck-batch/bx-status-reconciler/01` | `bx-status-reconciler` | Scheduler event | Pre-state in `bx-batches`: two `RELEASED` batches older than `STUCK_BATCH_HOURS`, one `RELEASED` batch younger than it, and one batch whose counters disagree with `bx-records`. The `status-index` query for the stuck status returns two pages (the first has a `LastEvaluatedKey`). The sender stub returns a receipt | authored |
+| `stuck-batch/bx-status-reconciler/01` | `bx-status-reconciler` | Scheduler event | Pre-state in `bx-batches`: two `RELEASED` batches older than `STUCK_BATCH_HOURS`, one `RELEASED` batch younger than it, and one `RECEIVED` batch whose counters disagree with `bx-records`. The `status-index` query for `RELEASED` returns two pages (the first has a `LastEvaluatedKey`). The sender stub returns a receipt | authored |
 | `stuck-batch/bx-notify-sender/01` | `bx-notify-sender` | Synchronous invoke (`RequestResponse`) | The reconciler's payload for the first stuck batch. Fresh instance | chain: reconciler 01 |
 | `stuck-batch/bx-notify-sender/02` | `bx-notify-sender` | Synchronous invoke (`RequestResponse`) | The reconciler's payload for the second stuck batch. The same warm instance as 01 | chain: reconciler 01 |
 
 Invariants:
 
-- Reconciler: an `item.query` effect on `status-index` with `pages` of at least 2; a recount query on
-  `bx-records` for the batches it checks; an `item.write` update with `version_equals` that corrects the drifted
-  counters; two `handoff.send` effects with mode `sync`, each with a `response` holding the receipt; an
-  `item.write` update storing each receipt, with `version_equals`; at least one `metric.emit`; the young batch gets
-  no hand-off.
+- Reconciler ([decision DP-2](#design-decisions)): two `item.query` effects on `status-index`, in this order.
+  The stuck query has the key condition `{ "status": "RELEASED", "updatedAt": { "before": "<TIMESTAMP:1>" } }`
+  (the age test is in the key condition, not a filter) and `pages` of at least 2. The drift query has the key
+  condition `{ "status": "RECEIVED" }`. Then a recount query on `bx-records` for each `RECEIVED` batch; an
+  `item.write` update with `version_equals` that corrects the drifted counters; two `handoff.send` effects with
+  mode `sync`, each with a `response` holding the receipt; an `item.write` update storing each receipt, with
+  `version_equals`; the young batch gets no hand-off.
+- Reconciler metrics ([decision DP-4](#design-decisions)): two `metric.emit` effects, `StuckBatches` with value 2
+  and dimension `Status` = `RELEASED`, and `DriftedBatches` with value 1 and dimension `Status` = `RECEIVED`, both
+  unit `Count` in namespace `BatchExchange`.
+- If the partner call fails, the sender throws, the reconciler sees the error and records no receipt, and the batch
+  stays stuck for the next run ([decision DP-5](#design-decisions)). The shared idempotency key makes the retry
+  safe. This failure isn't a golden input.
 - Sender 01: one `secret.read`. Sender 02: no `secret.read` (the cache). Both return `{ receiptId }` as a token.
   On Azure the `secret.read` may be absent in both (Key Vault reference), and the caching check is an
   infrastructure check (see [Azure counterparts](#azure-counterparts)).
@@ -258,18 +273,34 @@ Invariants:
 - The harness interleaves the two deterministically (a barrier between the counter update and the final-status
   write) and releases invocation 01 first, so the winner is the same on every run.
 
-## Open design points
+## Design decisions
 
-The scenarios fix the observable contract. These choices belong to the functions; the golden file records what the
-AWS code does, and the Azure parity tests follow it.
+The scenarios fix the observable contract. These choices belong to the functions; the product owner decided each one,
+and the golden file records the result. The AWS code and the Azure parity tests both follow them.
 
-| Id | Question | Used by |
+| Id | Decision | Used by |
 |---|---|---|
-| DP-1 | Does a malformed trailer end in an error result (the message is retried and dead-lettered) or a success result plus a rejected batch item? A deterministic fault argues for the second | `malformed-trailer` |
-| DP-2 | Which statuses does the reconciler query, and which are "stuck"? The scenario assumes it queries `RELEASED` and treats those older than `STUCK_BATCH_HOURS` as stuck | `stuck-batch` |
-| DP-3 | Body shapes: the part message sent to `bx-validate`, the `batch.status.changed` event, the release manifest and the notify payload | all |
-| DP-4 | Metric names and dimensions in the reconciler | `stuck-batch` |
-| DP-5 | The sender signals a failed partner call by throwing, so Lambda's retries and the destination apply | `partner-timeout` |
+| DP-1 | A malformed trailer isn't an error. The splitter returns `success` (no retry, no dead-letter) and stages nothing. It records the batch in two writes: it creates the batch item at `RECEIVED`, then updates it to `REJECTED` with a `rejectReason` | `malformed-trailer` |
+| DP-2 | The reconciler runs two paginated `status-index` queries. `RELEASED` older than `STUCK_BATCH_HOURS` is stuck, and the age test is in the key condition, not a filter. `RECEIVED` is checked for counter drift against `bx-records` | `stuck-batch` |
+| DP-3 | The part message to `bx-validate`, the `batch.status.changed` event, the release manifest and the notify payload are platform-neutral JSON bodies that carry `schemaVersion` and `batchId` (field lists below). The notify payload also carries a deterministic idempotency key derived from the batch id and the target. Platform envelopes (the EventBridge `detail` wrapper, Service Bus and Event Grid metadata) are excluded from golden comparison. The bodies are neither CloudEvents nor AWS-native shapes | all |
+| DP-4 | The reconciler's metrics are `Count` metrics (`StuckBatches`, `DriftedBatches`) in namespace `BatchExchange` with the single dimension `Status`. There is no `FunctionName` dimension. AWS emits them as EMF; Azure emits them as Application Insights custom metrics through OpenTelemetry | `stuck-batch` |
+| DP-5 | `bx-notify-sender` throws on a failed partner call on both paths. Asynchronous: the platform's retries and failure destination apply. Synchronous (the reconciler): the reconciler sees the error and the batch stays stuck for the next run. The shared idempotency key makes retries safe | `partner-timeout`, `stuck-batch` |
+| DP-6 | Test environment values use the literal `ACCOUNT_ID` placeholder where an account would appear, and the golden files keep it. Environment values stay opaque and never equal a logical name. Any other 12-digit integer fails the golden check | all |
+
+### Body shapes
+
+Each body is JSON with `schemaVersion` (a string, `"1"`) and `batchId`. Field lists, not full schemas; the functions
+(#24 to #29) fix the types.
+
+| Body | Sent by, to | Fields besides `schemaVersion` and `batchId` |
+|---|---|---|
+| Part message | `bx-intake-splitter` to `bx-validate` | `partNumber`, `partCount`, `recordType`, `stagedObject` (the logical bucket and key of the staged part), `detailCount` |
+| Batch status event | `bx-status-publisher` to `bx-batch-status` | `status`, `previousStatus` (set for a purge and a status change), `occurredAt` |
+| Release manifest | `bx-release-router` to `bx-releases` (an `object.put`) | `partCount`, `detailCount`, `parts` (the logical object per part), `releasedAt` |
+| Notify payload | `bx-release-router` to `bx-notify-sender` | `target`, `idempotencyKey`, `status`, `manifest` (the logical object in `bx-releases`) |
+
+The `status` attribute that the router filters on stays a message attribute (SNS) or application property (Service
+Bus) as well as a body field, so a subscription filter keeps working on both platforms.
 
 ## Azure counterparts
 
@@ -296,7 +327,7 @@ the [Service Bus trigger](https://learn.microsoft.com/azure/azure-functions/func
 | `H08` | A Key Vault reference resolves into an app setting and the platform caches it for 24 hours, so the function never reads the secret and `secret.read` can be absent | Infrastructure: the Key Vault reference exists and the identity can read the secret (M3 reference app layer, #44 for the identity and role assignment) |
 | `H09` | VNet integration and a NAT gateway give the allow-listed egress address | Infrastructure: the plan assertion on the subnet, the NAT gateway and the egress address |
 | `H10` | Configuration is identity-based app settings and Key Vault references, with opaque values as on AWS | Parity through the name mapping; the harness fails on an unmappable name |
-| `H11` | Metrics go through OpenTelemetry (`Count` is unit `1`); there is no X-Ray, and trace context has to cross the Event Grid and Service Bus hops | Parity on `log.entry` and `metric.emit`; infrastructure: Application Insights and the OpenTelemetry settings |
+| `H11` | Metrics go through OpenTelemetry into Application Insights custom metrics (`Count` is unit `1`), with the same namespace and the single `Status` dimension ([DP-4](#design-decisions)); there is no X-Ray, and trace context has to cross the Event Grid and Service Bus hops | Parity on `log.entry` and `metric.emit`; infrastructure: Application Insights and the OpenTelemetry settings |
 | `H12` | Java reads the blob as a stream and writes three blobs | The splitter's own bounded-memory unit test (#24), run against the Azure implementation |
 | `H13` | Node.js 24 (v4 programming model) and Java 21 replace the mixed AWS runtimes | Infrastructure: runtime versions in the plan assertion |
 
