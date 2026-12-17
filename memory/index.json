@@ -618,5 +618,15 @@
     "status": "active",
     "createdAt": "2026-12-17T21:23:31.262Z",
     "updatedAt": "2026-12-17T21:23:31.262Z"
+  },
+  {
+    "id": "e56e2c3f-8c17-4077-9c70-69e1ea222fea",
+    "class": "DECISION",
+    "loadGuidance": "ALWAYS",
+    "title": "Portable lockfiles; CFS through local config (#93)",
+    "path": ".squad\\decisions\\inbox\\rob-mckenna-via-copilot-portable-lockfiles-cfs-through-local-config-93-e56e2c3f.md",
+    "status": "active",
+    "createdAt": "2026-12-17T22:03:59.524Z",
+    "updatedAt": "2026-12-17T22:03:59.524Z"
   }
 ]
