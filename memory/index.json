@@ -478,5 +478,15 @@
     "status": "active",
     "createdAt": "2026-12-17T02:32:53.398Z",
     "updatedAt": "2026-12-17T02:32:53.398Z"
+  },
+  {
+    "id": "b4b37312-1281-4d08-a660-2a36b68e8bc7",
+    "class": "DECISION",
+    "loadGuidance": "ALWAYS",
+    "title": "DP-2 reconciler queries RELEASED (stuck) and RECEIVED (drift)",
+    "path": ".squad\\decisions\\inbox\\rob-mckenna-via-copilot-dp-2-reconciler-queries-released-stuck-and-received-drift-b4b37312.md",
+    "status": "active",
+    "createdAt": "2026-12-17T02:55:43.523Z",
+    "updatedAt": "2026-12-17T02:55:43.523Z"
   }
 ]
