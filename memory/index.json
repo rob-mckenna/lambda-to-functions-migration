@@ -548,5 +548,15 @@
     "status": "active",
     "createdAt": "2026-12-17T08:01:10.175Z",
     "updatedAt": "2026-12-17T08:01:10.175Z"
+  },
+  {
+    "id": "2b11b406-9de6-490e-b99c-681d1997ab4e",
+    "class": "DECISION",
+    "loadGuidance": "ALWAYS",
+    "title": "#85: eventType from SNS Subject only; index names literal",
+    "path": ".squad\\decisions\\inbox\\rob-mckenna-via-copilot-85-eventtype-from-sns-subject-only-index-names-literal-2b11b406.md",
+    "status": "active",
+    "createdAt": "2026-12-17T09:35:00.882Z",
+    "updatedAt": "2026-12-17T09:35:00.882Z"
   }
 ]
