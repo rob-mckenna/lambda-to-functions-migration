@@ -44,12 +44,89 @@ What the self-tests prove:
 
 ## Use it in a test
 
-The functions under test must take their clients, their environment and their `fetch` as arguments, so a test can
-pass the recorder's. A bare fake can't go through `DynamoDBDocumentClient.from`, so the function receives either the
-document client or the native client rather than creating it.
+### The seam the functions follow
+
+The recorder only works if a function receives its collaborators instead of creating them. Every migrated function
+has the same shape, so a test can hand it the recorder's doubles. The stand-ins under
+[`node/test/support/`](node/test/support/reference-functions.mjs) and
+[`java/src/test/java/`](java/src/test/java/com/example/bx/testsupport/ReferenceFunctions.java) model it.
+
+**Node.** A module exports `createHandler(deps, env)`, which returns `async (event, context) => …`, and the real
+`handler` built from the real dependencies. The template's `Handler` is the module's `handler` export, for example
+`src/index.handler`.
 
 ```js
-import { EffectsRecorder } from "../../test-support/node/src/index.mjs";
+// src/index.mjs
+import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
+import { DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
+import { SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
+
+export function createHandler(deps, env) {
+  let partnerKey; // module state lives in the instance: a new createHandler call is a cold start
+
+  return async (event, context) => {
+    partnerKey ??= await readSecret(deps.secretsManager, env.PARTNER_SECRET_ID);
+    const response = await deps.fetch(env.PARTNER_URL, { method: "POST", signal: AbortSignal.timeout(2500) });
+    await deps.dynamo.send(/* … */);
+    await deps.sleep(backoff(deps.random()));
+    return { receiptId: stamp(deps.now()) };
+  };
+}
+
+// Built once, at module scope, and kept trivially small: it is the only code the tests don't run.
+function defaultDeps() {
+  return {
+    dynamo: DynamoDBDocumentClient.from(new DynamoDBClient({}), { marshallOptions: { removeUndefinedValues: true } }),
+    secretsManager: new SecretsManagerClient({}),
+    fetch,
+    now: () => new Date(),
+    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    random: Math.random,
+  };
+}
+
+export const handler = createHandler(defaultDeps(), process.env); // the warm instance
+```
+
+`deps` carries the AWS clients the function uses plus `fetch`, a clock (`now`), `sleep` and `random`. A bare fake
+can't go through `DynamoDBDocumentClient.from`, so the function receives the document client (or the native client)
+rather than building it from a lower-level one.
+
+**Java.** A handler class has a public no-arg constructor that wires the real clients and `System.getenv()`, and a
+package-private constructor that takes the clients, the environment and a clock. `handleRequest(event, Context)` is
+the same either way. The template's `Handler` is `com.example.bx.reconciler.StatusReconcilerHandler::handleRequest`
+(and `com.example.bx.intake.IntakeSplitterHandler::handleRequest` for the splitter).
+
+```java
+public class StatusReconcilerHandler implements RequestHandler<ScheduledEvent, Void> {
+    public StatusReconcilerHandler() {
+        this(DynamoDbClient.create(), LambdaClient.create(), System.getenv(), Clock.systemUTC());
+    }
+
+    StatusReconcilerHandler(DynamoDbClient dynamo, LambdaClient lambda, Map<String, String> env, Clock clock) { … }
+
+    @Override
+    public Void handleRequest(ScheduledEvent event, Context context) { … }
+}
+```
+
+**Names.** Table, queue, bucket and topic names come from the environment and are opaque in tests (H10). The index
+name is part of the table definition, so it is a literal in the code: the template hard-codes
+`IndexName: status-index`, and so does the function. An opaque alias for an index stays optional.
+
+### Drive a function with the recorder
+
+A test consumes the recorder as a `file:` dependency on `bx-test-support`, so the import is the same in every function
+package and there are no relative `../../` paths:
+
+```json
+{ "devDependencies": { "bx-test-support": "file:../../test-support/node" } }
+```
+
+```js
+// aws/functions/bx-intake-splitter/test/splitter.test.mjs
+import { EffectsRecorder } from "bx-test-support";
+import { createHandler } from "../src/index.mjs";
 
 const rec = new EffectsRecorder({ scenario: "duplicate-delivery" });
 const { s3, sqs, dynamoDocument } = rec.clients();
@@ -57,17 +134,25 @@ const env = {
   VALIDATE_QUEUE_URL: rec.estate.url("queue", "bx-validate"),
   BATCHES_TABLE: rec.estate.name("table", "bx-batches"),
 };
+const handler = createHandler({ s3, sqs, dynamo: dynamoDocument, now: () => new Date("2026-12-17T00:30:00Z"), sleep: async () => {}, random: () => 0.5 }, env);
 
 await rec.invoke({ function: "bx-intake-splitter", input: "duplicate-delivery/bx-intake-splitter/01" }, () =>
-  handler({ s3, sqs, dynamo: dynamoDocument }, env, event));
+  handler(event, {}));
 
 rec.writeTo("golden/duplicate-delivery.json");   // throws on a violation or a contract problem
 ```
 
+Importing the module builds the real clients through `defaultDeps()`, which does no network I/O until something sends.
+Calling `createHandler` again gives a cold instance (an empty secret cache); reusing one `handler` is the warm path.
+
 - `rec.clients()` returns `s3`, `sqs`, `sns`, `secretsManager`, `lambda`, `dynamoDocument` and `dynamoNative`.
 - `rec.partnerStub({ script, timeoutMs })` returns a `fetch` replacement. `script` is an array of outcomes by attempt
-  or a function; `timeoutMs` is the value the function under test configured, because a `fetch` call exposes only
-  an `AbortSignal`.
+  or a function. The timeout comes from the code: during `invoke()` the recorder wraps `AbortSignal.timeout` and
+  `AbortSignal.any`, remembers the milliseconds of each signal it creates, and the stub reads them from
+  `init.signal`. `AbortSignal.any` takes the smallest timed input; a combination with no timed input is a violation.
+  A request with no `init.signal`, or a signal the recorder can't read (a manual abort, or one created outside the
+  invocation), is a violation (H09). `timeoutMs` is optional: when the test declares it, a different timeout in the
+  code is a violation. The originals are restored when the invocation ends, even if it throws.
 - `rec.handoffs({ "bx-notify-sender": { inputs, handler } })` registers the target of a synchronous hand-off. It runs
   as its own invocation.
 - `rec.captureOutput()` routes the function's stdout and stderr, where Powertools writes its JSON log and metric lines,
@@ -76,14 +161,17 @@ rec.writeTo("golden/duplicate-delivery.json");   // throws on a violation or a c
 - `rec.document()` builds the document; `rec.document({ complete: true })` also requires every input the catalogue
   lists for each recorded function.
 
-The Java equivalent, with Mockito doubles for the SDK v2 clients:
+The Java equivalent, with Mockito doubles for the SDK v2 clients, calls the package-private constructor from a test in
+the handler's package:
 
 ```java
 EffectsRecorder rec = new EffectsRecorder("stuck-batch");
 Clients clients = rec.clients();
+Map<String, String> env = Map.of("BATCHES_TABLE", rec.estate().name("table", "bx-batches") /* … */);
+var handler = new StatusReconcilerHandler(clients.dynamoDb(), clients.lambda(), env, Clock.fixed(NOW, ZoneOffset.UTC));
 try (AutoCloseable restore = rec.captureOutput()) {
     rec.invoke("bx-status-reconciler", "stuck-batch/bx-status-reconciler/01", () -> {
-        handler.run(clients.s3(), clients.sqs(), clients.dynamoDb(), clients.lambda(), env);
+        handler.handleRequest(event, null);
         return null;
     });
 }
@@ -98,7 +186,8 @@ test source root with `build-helper-maven-plugin`.
 
 - **Opaque names (H10).** Environment values are ARN- or URL-shaped, contain `ACCOUNT_ID` and never equal a logical
   name. The recorder maps each one back to its logical name and fails on any resource name it can't map, so a function
-  that hard-codes `bx-releases` fails instead of passing by luck.
+  that hard-codes `bx-releases` fails instead of passing by luck. Index names are the exception: they are literal
+  (`status-index`), and an opaque alias for one is optional.
 - **Platform-neutral bodies (DP-3).** Queue bodies and hand-off payloads are recorded as JSON objects. Platform
   envelopes (the S3 notification wrapper, the SQS record, the Lambda response metadata) are not part of the document.
 - **Metrics (DP-4).** A metric is a `Count` in namespace `BatchExchange` with the single dimension `Status`. Anything
@@ -129,12 +218,7 @@ either differs from what the recorder and the synthetic generator produce. After
 
 ## Assumptions
 
-The golden-file README leaves a few details open. The recorder fixes them as follows, and they are easy to change in
-one place each:
-
-- Within an effect, fields are written in the order the golden-file README lists them.
-- An event's `eventType` is carried as the SNS `Subject`, or failing that an `eventType` message attribute.
-- Key-condition ranges `<`, `<=`, `>` and `>=` map to `before`, `atOrBefore`, `after` and `atOrAfter`.
-- The `key` of a batch put is the shared partition key; the `keys` of an `item.query` are sorted by canonical JSON.
-- The `status-index` name is opaque like the other resources, and the index is sparse: an item appears in it only
-  when it has `updatedAt`.
+The contract the recorder follows (field order, the range vocabulary, one `batch-put` per write call, sorted query
+keys, the event type from the SNS `Subject`, literal index names) is written in the
+[golden-file README](../../tests/golden/README.md). One behavior belongs to the doubles and is described here: the
+`status-index` is sparse, so an item appears in it only when it has `updatedAt`.
