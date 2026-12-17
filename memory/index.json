@@ -538,5 +538,15 @@
     "status": "active",
     "createdAt": "2026-12-17T08:00:27.935Z",
     "updatedAt": "2026-12-17T08:00:27.935Z"
+  },
+  {
+    "id": "a18c3b78-3a77-45a2-b4fe-c322ff1c0893",
+    "class": "DECISION",
+    "loadGuidance": "ALWAYS",
+    "title": "#84: replace AWSLambdaVPCAccessExecutionRole with scoped statements",
+    "path": ".squad\\decisions\\inbox\\rob-mckenna-via-copilot-84-replace-awslambdavpcaccessexecutionrole-with-scoped-statement-a18c3b78.md",
+    "status": "active",
+    "createdAt": "2026-12-17T08:01:10.175Z",
+    "updatedAt": "2026-12-17T08:01:10.175Z"
   }
 ]
