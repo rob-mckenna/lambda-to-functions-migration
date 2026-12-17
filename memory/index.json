@@ -578,5 +578,15 @@
     "status": "active",
     "createdAt": "2026-12-17T20:07:18.924Z",
     "updatedAt": "2026-12-17T20:07:18.924Z"
+  },
+  {
+    "id": "4b649c7c-bd46-40f7-ab2d-6e4196bf0204",
+    "class": "DECISION",
+    "loadGuidance": "ALWAYS",
+    "title": "Model pin update - tester, security, fact-checker, FME, PE",
+    "path": ".squad\\decisions\\inbox\\rob-mckenna-via-copilot-model-pin-update-tester-security-fact-checker-fme-pe-4b649c7c.md",
+    "status": "active",
+    "createdAt": "2026-12-17T20:35:15.456Z",
+    "updatedAt": "2026-12-17T20:35:15.456Z"
   }
 ]
