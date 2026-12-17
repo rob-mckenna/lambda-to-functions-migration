@@ -94,3 +94,4 @@
 {"timestamp":"2026-12-17T20:24:04.983Z","action":"search","reason":"Search returned 0 result(s)"}
 {"timestamp":"2026-12-17T20:33:34.873Z","action":"search","reason":"Search returned 0 result(s)"}
 {"timestamp":"2026-12-17T20:34:07.960Z","action":"search","reason":"Search returned 1 result(s)"}
+{"timestamp":"2026-12-17T20:35:31.081Z","action":"write","id":"4b649c7c-bd46-40f7-ab2d-6e4196bf0204","class":"DECISION","title":"Model pin update - tester, security, fact-checker, FME, PE","path":".squad\\decisions\\inbox\\rob-mckenna-via-copilot-model-pin-update-tester-security-fact-checker-fme-pe-4b649c7c.md","reason":"Content is allowed for governed local memory","actor":"Rob McKenna (via Copilot)","provider":"local"}
