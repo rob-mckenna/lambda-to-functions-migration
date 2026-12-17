@@ -3,9 +3,9 @@
 | | |
 |---|---|
 | **Used in** | Module 1 (Discover), Module 7 (Scale to the estate), Module 8 (Bring your own Lambda) and the estate inventory tool (`tools/inventory/`) |
-| **Levels** | Simple, Simple+, Medium, Complex |
+| **Levels** | Baseline, Simple, Simple+, Medium, Complex |
 | **Verified on** | 2026-12-16 (every Azure and AWS statement links to its source in [Sources](#sources)) |
-| **Reference scores** | One worked example is below. The scores for the whole lab estate are in the facilitator inventory (issue #34), which is re-checked against the built functions before the estate is frozen |
+| **Reference scores** | One worked example is below. The scores for the whole lab estate are in the facilitator reference inventory (`docs/facilitator/reference-inventory.md`), which is re-checked against the built functions before the estate is frozen |
 
 The rubric answers one question for each Lambda function: **how much of its migration is a known, mechanical
 rewrite, and how much needs a design decision first?** You use the answer to order the work, pick golden functions
@@ -34,7 +34,8 @@ and decide which functions are safe to hand to Copilot cloud agent.
    function does, and follow the [scoring rules](#scoring-rules).
 4. [Work out the level](#work-out-the-level) from the ratings, and count the drivers.
 5. Write one line of justification per rated dimension. Flag anything the rubric doesn't cover with `unlisted-feature`,
-   and use the other flags named in the dimension tables, such as `change-feed-semantics`, where they apply.
+   and use the other flags named in the dimension tables, such as `change-feed-semantics` and
+   `runtime-outside-lab`, where they apply.
 
 Record the result in your inventory, one row per function. `Top` is the number of dimensions rated at the level's
 highest tier, and `Drivers` is the number of dimensions rated 1 or more:
@@ -94,7 +95,7 @@ and by the functions migration standards, so they don't count towards complexity
 |---|---|---|
 | 0 | Baseline | Only baseline work, or the function doesn't use this dimension |
 | 1 | Simple | A one-to-one rewrite inside the function. The mapping is known, and the parity tests catch mistakes |
-| 2 | Simple+ | A known pattern that replaces behaviour AWS managed for you with a new Azure resource or code path, still inside the function app. Simple+ means a Simple function with exactly one tier-2 driver that needs a design choice. It isn't a fourth full level |
+| 2 | Simple+ | A known pattern that replaces behaviour AWS managed for you with a new Azure resource or code path, still inside the function app. A function whose highest tier is 2 is **Simple+**: it has one or more known pattern changes and nothing at tier 3 or above |
 | 3 | Medium | A change that reaches outside the function: a new inbound contract for more than one caller, a platform dependency such as a static egress IP, a data-access redesign or a hosting change |
 | 4 | Complex | No managed Azure equivalent. Both the function and the functions it talks to need a redesign, agreed through a decision card and an ADR. If Azure has a managed service for the job, even one that needs a data-model change, it's tier 3 |
 
@@ -109,14 +110,14 @@ function and what changes in Azure.
 |---|---|---|
 | 0 | SQS queue with a plain body; EventBridge schedule or `rate()` expression | Service Bus queue trigger; timer trigger (baseline) |
 | 1 | S3 object notification delivered through SQS | Event Grid system topic → Service Bus queue → Service Bus trigger. The body becomes an Event Grid blob event, not an S3 event record, so field names and the idempotency key change. The event has an `eTag` and a `sequencer` but no version ID, so key on the blob URL plus `eTag` instead of the object key plus version ID ([blob event schema][learn-eg-blob]; [Event Grid to Service Bus][learn-eg-sb]; [S3 event notifications][aws-s3-events]; D5) |
-| 1 | S3 object notification sent straight to the function. S3 invokes the function asynchronously, so also rate [Failure](#2-failure-handling-and-retries) | The same Event Grid system topic, filtered by event type and by subject prefix or suffix in place of the S3 key filter, → Service Bus queue → Service Bus trigger (D5) ([S3 trigger][aws-s3-lambda]; [Event Grid filtering][learn-eg-filter]; [Event Grid to Service Bus][learn-eg-sb]) |
+| 1 | S3 object notification sent straight to the function. S3 invokes the function asynchronously, so also rate [Failure](#2-failure-handling-and-retries) (1 on the default settings) | The same Event Grid system topic, filtered by event type and by subject prefix or suffix in place of the S3 key filter, → Service Bus queue → Service Bus trigger (D5) ([S3 trigger][aws-s3-lambda]; [Event Grid filtering][learn-eg-filter]; [Event Grid to Service Bus][learn-eg-sb]) |
 | 1 | SNS message in an SQS queue with raw message delivery off, so the body is a JSON envelope | Service Bus topic subscription; the message is the payload, so remove the envelope parsing ([SNS raw message delivery][aws-sns-raw]; D4) |
-| 1 | SNS topic subscribed directly to the function (standard topics only). SNS invokes the function asynchronously, so also rate Failure | Service Bus topic subscription with the function triggered from the subscription. The SNS record wrapper disappears, and a filter policy becomes a subscription filter on application properties ([SNS trigger][aws-sns-lambda]; [topics and subscriptions][learn-sb-topics]; D4) |
-| 1 | EventBridge rule with an event pattern, on events that your own estate publishes. Rules invoke the function asynchronously, so also rate Failure | An Event Grid system topic or custom topic with a subscription filter that delivers to a Service Bus queue. Rewrite the pattern as event types, a subject filter or advanced filters, and check that each pattern operator has a filter operator ([EventBridge rules][aws-eb-rules]; [Event Grid topics][learn-eg-topics]; [Event Grid filtering][learn-eg-filter]; [Event Grid to Service Bus][learn-eg-sb]; D4) |
+| 1 | SNS topic subscribed directly to the function (standard topics only). SNS invokes the function asynchronously, so also rate [Failure](#2-failure-handling-and-retries) (1 on the default settings) | Service Bus topic subscription with the function triggered from the subscription. The SNS record wrapper disappears, and a filter policy becomes a subscription filter on application properties ([SNS trigger][aws-sns-lambda]; [topics and subscriptions][learn-sb-topics]; D4) |
+| 1 | EventBridge rule with an event pattern, on events that your own estate publishes. Rules invoke the function asynchronously, so also rate [Failure](#2-failure-handling-and-retries) (1 on the default settings) | An Event Grid system topic or custom topic with a subscription filter that delivers to a Service Bus queue. Rewrite the pattern as event types, a subject filter or advanced filters, and check that each pattern operator has a filter operator ([EventBridge rules][aws-eb-rules]; [Event Grid topics][learn-eg-topics]; [Event Grid filtering][learn-eg-filter]; [Event Grid to Service Bus][learn-eg-sb]; D4) |
 | 1 | Function URL with `AuthType: NONE` | HTTP trigger with the `anonymous` authorization level ([function URL access control][aws-url-auth]; [HTTP trigger authorization levels][learn-http]) |
 | 1 | DynamoDB Streams, with or without an event filter | Cosmos DB trigger (change feed) with a leases container. Flag `change-feed-semantics` when the function depends on the old image, on `REMOVE` events or TTL expiry, or on filtering by event name. See [change-feed semantics](#change-feed-semantics) ([change feed modes][learn-cf-modes]; [Lambda event filtering][aws-filtering]; D6) |
 | 1 | API Gateway passing the request straight through | HTTP trigger ([migration guide][learn-migrate]) |
-| 2 | Kinesis Data Streams event source mapping, where each record is independent | Event Hubs trigger. Checkpoints are per partition and the pointer advances whether or not the function throws, so Kinesis batch failure reporting has no equivalent: also rate [Failure](#2-failure-handling-and-retries) ([Kinesis trigger][aws-kinesis]; [reliable Event Hubs processing][learn-eh-reliable]) |
+| 2 | Kinesis Data Streams event source mapping, where each record is independent | Event Hubs trigger. Checkpoints are per partition and the pointer advances whether or not the function throws, so Kinesis failure handling has no direct equivalent: also rate [Failure](#2-failure-handling-and-retries) (always 2 for a Kinesis mapping) ([Kinesis trigger][aws-kinesis]; [reliable Event Hubs processing][learn-eh-reliable]) |
 | 2 | No event source: one other function calls it asynchronously (`InvocationType: Event`) | A new Service Bus queue trigger. One caller changes (D8) |
 | 3 | Kinesis stream whose code relies on record order within a shard | Event Hubs keeps order only for events with the same partition key, so the partition key and partition count become design decisions. Flag for review ([Event Hubs partitions][learn-eh-partitions]; [Kinesis trigger][aws-kinesis]) |
 | 3 | No event source: more than one function calls it, or any caller invokes it synchronously (`RequestResponse`) | A new trigger (usually a Service Bus queue), and every caller changes (D8) |
@@ -150,9 +151,11 @@ The flag keeps the Trigger rating at 1 because the listener's own rewrite is one
 | Tier | In the Lambda function | In Azure |
 |---|---|---|
 | 0 | Whole-message failure with a DLQ after `maxReceiveCount` | `maxDeliveryCount` and the built-in dead-letter queue (baseline) |
-| 1 | Partial batch response (`ReportBatchItemFailures`, returning `batchItemFailures`) | One message per invocation, so a failure settles only that message. A Service Bus trigger completes the message when the function succeeds and abandons it when it fails. In Java and Node.js a batch trigger can't settle messages one by one: `autoComplete` must be `true` for languages other than C#, so one failure abandons the whole batch. Manual settlement in Node.js through SDK types is in preview, and Java has no equivalent, so use the generally available route: `cardinality: one`, the default, with `maxConcurrentCalls` set for throughput. Report the failure as a failed message with an error type, not as an SQS-shaped response. Work that outlives the lock renewal window (`maxAutoRenewDuration`, 5 minutes by default) needs that setting raised ([SQS partial batch response][aws-sqs-batch]; [Service Bus trigger][learn-sb-trigger]; [PeekLock behaviour][learn-sb-peeklock]; D3) |
-| 2 | Asynchronous invocation with retries (`MaximumRetryAttempts`, or the defaults when an event source such as S3, SNS, EventBridge or another function invokes it) and an on-failure destination or DLQ | The function reads from a Service Bus queue. Retries become the delivery count, and the on-failure destination becomes the dead-letter queue. Lambda waits one minute, then two, between async retries, but a Service Bus abandon releases the message for immediate redelivery, so rebuild the wait yourself, for example by re-sending the message with a scheduled enqueue time ([async invocation][aws-async]; [async error handling][aws-async-errors]; [settlement][learn-sb-settle]; [scheduled messages][learn-sb-sched]; D8) |
-| 2 | Partial batch failure reporting on a stream (Kinesis `ReportBatchItemFailures`) | An Event Hubs trigger moves its checkpoint after the function finishes, with or without an exception, so an unhandled failure loses events. Catch errors inside the function, set a retry policy, which holds the checkpoint until the retries finish, and send the events that still fail to a Service Bus queue or a store you own ([Kinesis trigger][aws-kinesis]; [reliable Event Hubs processing][learn-eh-reliable]; [retry policies][learn-retry]) |
+| 1 | Partial batch response (`ReportBatchItemFailures`, returning `batchItemFailures`) | One message per invocation, so a failure settles only that message. A Service Bus trigger completes the message when the function succeeds and abandons it when it fails. In Java and Node.js a batch trigger can't settle messages one by one: `autoComplete` must be `true` for languages other than C#, so one failure abandons the whole batch. Manual settlement in Node.js through SDK types is in preview, and Java has no equivalent, so use the generally available route: `cardinality: one`, the default, with `maxConcurrentCalls` set for throughput. Don't build an SQS-shaped `batchItemFailures` response. Let the invocation fail (throw), so the trigger abandons only that message. Work that outlives the lock renewal window (`maxAutoLockRenewalDuration` in `host.json`, 5 minutes by default, which applies only to functions that receive one message at a time) needs that setting raised ([SQS partial batch response][aws-sqs-batch]; [Service Bus trigger][learn-sb-trigger]; [Service Bus host.json settings][learn-sb-host]; [PeekLock behaviour][learn-sb-peeklock]; D3) |
+| 1 | Asynchronous invocation with the default retries (two, or `MaximumRetryAttempts` and `MaximumEventAgeInSeconds` set to other values) and no on-failure destination or DLQ. S3, SNS, EventBridge and another function calling with `InvocationType: Event` all invoke this way. Lambda discards an event that fails every attempt or ages out | The function reads from a Service Bus queue, or a topic subscription for SNS. Set `maxDeliveryCount` to the Lambda attempt count (the first try plus the retries, so 3 by default; the Service Bus default is 10). A message that fails every attempt moves to the queue's dead-letter queue instead of being discarded, so add a parity test that checks for the dead-lettered message, and agree who reads the dead-letter queue, because nothing empties it. For S3 and EventBridge, Event Grid delivers the event to the queue and retries that delivery for up to 24 hours or 30 attempts by default, then drops the event unless you configure a dead-letter storage account ([async invocation][aws-async]; [async error handling][aws-async-errors]; [async error settings][aws-async-config]; [maximum delivery count][learn-sb-maxdelivery]; [Event Grid retry][learn-eg-retry]; [Event Grid dead-lettering][learn-eg-dlq]; D4, D5, D8) |
+| 2 | Asynchronous invocation with an on-failure destination or DLQ, or code that depends on the retry delay | The queue's built-in dead-letter queue replaces the destination or DLQ. Whatever consumed the destination, such as an alert or a reprocessing function, now reads the dead-letter queue, where messages carry `DeadLetterReason` and `DeadLetterErrorDescription` instead of Lambda's failure record. Lambda waits one minute, then two, between async retries, but a Service Bus abandon releases the message for immediate redelivery, so rebuild the wait yourself, for example by re-sending the message with a scheduled enqueue time ([async error handling][aws-async-errors]; [dead-letter queues][learn-sb-dlq]; [settlement][learn-sb-settle]; [scheduled messages][learn-sb-sched]; D8) |
+| 2 | Kinesis event source mapping that handles failure for the whole batch: a failed batch is retried and blocks its shard, by default until the records expire (`MaximumRetryAttempts` and `MaximumRecordAgeInSeconds` default to `-1`), with optional `BisectBatchOnFunctionError` and an on-failure destination | An Event Hubs trigger moves its checkpoint after the function finishes, with or without an exception, so an unhandled failure loses events instead of retrying them. Set a retry policy (fixed delay or exponential backoff), which holds the checkpoint until the retries finish, as the Kinesis retry did; a `maxRetryCount` of `-1` retries forever. The retry count is lost if the instance fails, and the new instance starts again from zero. Catch errors inside the function and send the events that still fail to a Service Bus queue or a store you own, in place of the on-failure destination. Bisecting has no equivalent, so handle each event in its own try and catch to isolate a bad record ([Kinesis trigger][aws-kinesis]; [Kinesis mapping parameters][aws-kinesis-params]; [reliable Event Hubs processing][learn-eh-reliable]; [retry policies][learn-retry]) |
+| 2 | Partial batch failure reporting on a stream (Kinesis `ReportBatchItemFailures`, returning `batchItemFailures`) | There is no per-record response. The Event Hubs trigger moves its checkpoint after the function finishes, so there's nothing to return: handle each event in its own try and catch, send the events that fail to a Service Bus queue or a store you own, and let the function finish so the checkpoint advances. A retry policy reruns the whole batch, not just the failed records, so the processing must be idempotent ([Kinesis partial batch response][aws-kinesis-batch]; [reliable Event Hubs processing][learn-eh-reliable]; [retry policies][learn-retry]) |
 | 3 | Ordering the code relies on (FIFO queues, stream shard order) or retry logic spread across several functions | Flag for review: sessions or a redesign (D3) |
 
 ### 3. Calls to other functions
@@ -202,21 +205,22 @@ The flag keeps the Trigger rating at 1 because the listener's own rewrite is one
 
 | Tier | In the Lambda function | In Azure |
 |---|---|---|
-| 0 | A zip package on a runtime that Functions supports: Node.js and Java, which the lab teaches, and also Python and .NET, which have Functions workers but no lab golden function, so name them in the flags | Baseline ([supported languages][learn-languages]) |
+| 0 | A zip package on a runtime that Functions supports: Node.js and Java, which the lab teaches, and also Python, .NET and Go (including a Go binary on `provided.al2` or `provided.al2023`), which have Functions workers on Flex Consumption but no lab golden function. Flag these three `runtime-outside-lab` | Baseline. Check the worker's trigger and binding support for the language ([supported languages][learn-languages]; [Go hosting plan support][learn-go]) |
 | 1 | A build step the package must reproduce (TypeScript, a bundler); Lambda layers; provisioned concurrency | The same build in the deployment pipeline; layer contents folded into the deployment package; always-ready instances ([Node.js developer guide][learn-node]; [Lambda layers][aws-layers]; [migration guide][learn-migrate]; [Flex Consumption plan][learn-flex]; D1, D10) |
 | 2 | Reserved concurrency used as a throttle | A function app of its own with a maximum instance count; Functions has no per-function reserved concurrency ([reserved concurrency][aws-reserved]; [migration guide][learn-migrate]; D1, D2) |
-| 3 | More than 4,096 MB of memory, a container image, or an OS-only runtime (`provided.al2` or `provided.al2023`, for example a Rust or Go binary) | More memory means another hosting plan, because Flex Consumption instances are 512, 2,048 or 4,096 MB while Lambda allows up to 10,240 MB. A container image on Flex Consumption is in preview and doesn't support the Service Bus extension or Java, so for a Service Bus-triggered function plan on another plan. An OS-only runtime becomes a custom handler (Rust) or the Go worker, which is generally available on Flex Consumption ([Flex Consumption instance sizes][learn-flex-sizes]; [Flex Consumption containers][learn-flex-containers]; [Lambda memory][aws-memory]; [Lambda runtimes][aws-runtimes]; [custom handlers][learn-custom-handlers]; [Go worker][learn-go]; [deployment technologies][learn-deploy]; [migration guide][learn-migrate]; D1) |
+| 3 | More than 4,096 MB of memory, a container image, or an OS-only runtime with no Functions worker (`provided.al2` or `provided.al2023`, for example a Rust binary) | More memory means another hosting plan, because Flex Consumption instances are 512, 2,048 or 4,096 MB while Lambda allows up to 10,240 MB. A container image on Flex Consumption is in preview and doesn't support the Service Bus extension or Java, so for a Service Bus-triggered function plan on another plan. An OS-only runtime with no worker becomes a custom handler ([Flex Consumption instance sizes][learn-flex-sizes]; [Flex Consumption containers][learn-flex-containers]; [Lambda memory][aws-memory]; [Lambda runtimes][aws-runtimes]; [custom handlers][learn-custom-handlers]; [deployment technologies][learn-deploy]; [migration guide][learn-migrate]; D1) |
 
 ## Work out the level
 
-1. **Level = the highest tier in any dimension.** All tiers 0 or 1 → **Simple**. Highest tier 2 → **Simple+**.
-   Highest tier 3 → **Medium**. Highest tier 4 → **Complex**.
+1. **Level = the highest tier in any dimension.** All eight dimensions rated 0 → **Baseline (0)**. Highest tier 1 →
+   **Simple**. Highest tier 2 → **Simple+**. Highest tier 3 → **Medium**. Highest tier 4 → **Complex**.
 2. **Drivers = the number of dimensions rated 1 or more.** **Top = the number of dimensions rated at the level's
-   highest tier.** Don't compare either count across levels, and never use them to move a function to another level.
+   highest tier**, so a Baseline function has Top 0 and Drivers 0. Don't compare either count across levels, and never
+   use them to move a function to another level.
 3. **Order within a level by Top, then Drivers, then the sum of the eight ratings, fewest first.** Top comes first
    because one more tier-3 dimension is a bigger change than several tier-1 rewrites. So a function with one tier-3
    dimension and four tier-1 dimensions comes before a function with two tier-3 dimensions. A Simple+ function with two
-   tier-2 drivers comes after one with a single driver.
+   tier-2 dimensions comes after one with a single tier-2 dimension.
 4. **Anything the rubric doesn't cover** follows [scoring rule 3](#scoring-rules): rate it 3 and flag it for manual
    review.
 
@@ -228,7 +232,7 @@ with several design choices above one whose single stored synchronous call has n
 
 The [lab estate](../../aws/README.md) is deliberately harder than a typical one, where roughly nine functions in
 ten are simple, so that every common pattern shows up at least once. The scores for all of its functions are in the
-facilitator inventory (issue #34). This example is one Simple function from the estate.
+facilitator reference inventory. This example is one Simple function from the estate.
 
 ### `bx-intake-splitter` — Simple
 
@@ -246,7 +250,7 @@ facilitator inventory (issue #34). This example is one Simple function from the 
 ## Using the score
 
 - **Module 1.** Score every function in the estate. The module gate checks that every function has a level.
-- **Module 7.** Start the waves with Simple functions and order each wave with the
+- **Module 7.** Start the waves with Baseline and Simple functions and order each wave with the
   [ordering rule](#work-out-the-level): fewest Top, then fewest drivers, then the lowest sum. Promote the first migrated
   function of each archetype to a golden function before the rest of its wave. The function you hand to Copilot
   cloud agent in this module is a Simple one that follows a golden function. Medium and Complex functions need their
@@ -269,10 +273,11 @@ Microsoft Learn:
 - [Azure Functions deployment technologies][learn-deploy]
 - [Timer trigger: NCRONTAB expressions][learn-timer]
 - [Service Bus trigger for Azure Functions][learn-sb-trigger]
+- [Service Bus bindings for Azure Functions: host.json settings][learn-sb-host]
 - [Service Bus trigger: peek-lock behaviour][learn-sb-peeklock]
 - [Service Bus message transfers, locks and settlement][learn-sb-settle]
 - [Service Bus scheduled messages][learn-sb-sched]
-- [Service Bus dead-letter queues][learn-sb-dlq]
+- [Service Bus dead-letter queues][learn-sb-dlq] and the [maximum delivery count][learn-sb-maxdelivery]
 - [Service Bus topics and subscriptions][learn-sb-topics]
 - [Event Hubs trigger: reliable event processing][learn-eh-reliable]
 - [Event Hubs features: mapping of events to partitions][learn-eh-partitions]
@@ -281,6 +286,7 @@ Microsoft Learn:
 - [Microsoft Entra authentication for App Service and Azure Functions][learn-entra-auth]
 - [Event Grid: Blob Storage event schema][learn-eg-blob]
 - [Event Grid: Service Bus as an event handler][learn-eg-sb]
+- [Event Grid: message delivery and retry policy][learn-eg-retry] and [dead-letter events][learn-eg-dlq]
 - [Event Grid: event filtering for subscriptions][learn-eg-filter]
 - [Event Grid: system topics and custom topics][learn-eg-topics]
 - [Cosmos DB change feed modes][learn-cf-modes]
@@ -304,6 +310,7 @@ AWS documentation:
 - [Lambda: handling errors for an SQS event source (partial batch response)][aws-sqs-batch]
 - [Lambda: asynchronous invocation][aws-async]
 - [Lambda: errors and retries with asynchronous invocation][aws-async-errors]
+- [Lambda: error handling settings for asynchronous invocation][aws-async-config]
 - [Lambda `Invoke` API][aws-invoke]
 - [Lambda event filtering][aws-filtering]
 - [Lambda layers][aws-layers]
@@ -315,6 +322,8 @@ AWS documentation:
 - [SNS raw message delivery][aws-sns-raw]
 - [Using Lambda with Amazon SNS][aws-sns-lambda]
 - [Using Lambda with Amazon Kinesis][aws-kinesis]
+- [Lambda: Kinesis event source mapping parameters][aws-kinesis-params]
+- [Lambda: partial batch response with Kinesis][aws-kinesis-batch]
 - [Amazon EventBridge rules][aws-eb-rules]
 - [Control access to Lambda function URLs][aws-url-auth]
 - [DynamoDB Streams and TTL][aws-ddb-ttl]
@@ -334,6 +343,8 @@ AWS documentation:
 [learn-timer]: https://learn.microsoft.com/azure/azure-functions/functions-bindings-timer#ncrontab-expressions
 [learn-sb-trigger]: https://learn.microsoft.com/azure/azure-functions/functions-bindings-service-bus-trigger#configuration
 [learn-sb-peeklock]: https://learn.microsoft.com/azure/azure-functions/functions-bindings-service-bus-trigger#peeklock-behavior
+[learn-sb-host]: https://learn.microsoft.com/azure/azure-functions/functions-bindings-service-bus#hostjson-settings
+[learn-sb-maxdelivery]: https://learn.microsoft.com/azure/service-bus-messaging/service-bus-dead-letter-queues#maximum-delivery-count
 [learn-sb-settle]: https://learn.microsoft.com/azure/service-bus-messaging/message-transfers-locks-settlement#settling-receive-operations
 [learn-sb-sched]: https://learn.microsoft.com/azure/service-bus-messaging/message-sequencing#scheduled-messages
 [learn-sb-dlq]: https://learn.microsoft.com/azure/service-bus-messaging/service-bus-dead-letter-queues
@@ -345,6 +356,8 @@ AWS documentation:
 [learn-entra-auth]: https://learn.microsoft.com/azure/app-service/configure-authentication-provider-aad#authorize-requests
 [learn-eg-blob]: https://learn.microsoft.com/azure/event-grid/event-schema-blob-storage
 [learn-eg-sb]: https://learn.microsoft.com/azure/event-grid/handler-service-bus#service-bus-queues
+[learn-eg-retry]: https://learn.microsoft.com/azure/event-grid/delivery-and-retry#retry-policy
+[learn-eg-dlq]: https://learn.microsoft.com/azure/event-grid/delivery-and-retry#dead-letter-events
 [learn-eg-filter]: https://learn.microsoft.com/azure/event-grid/event-filtering#subject-filtering
 [learn-eg-topics]: https://learn.microsoft.com/azure/event-grid/system-topics
 [learn-cf-modes]: https://learn.microsoft.com/azure/cosmos-db/change-feed-modes
@@ -365,6 +378,7 @@ AWS documentation:
 [aws-sqs-batch]: https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-errorhandling.html
 [aws-async]: https://docs.aws.amazon.com/lambda/latest/dg/invocation-async.html
 [aws-async-errors]: https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-error-handling.html
+[aws-async-config]: https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-configuring.html
 [aws-invoke]: https://docs.aws.amazon.com/lambda/latest/api/API_Invoke.html
 [aws-filtering]: https://docs.aws.amazon.com/lambda/latest/dg/invocation-eventfiltering.html
 [aws-layers]: https://docs.aws.amazon.com/lambda/latest/dg/chapter-layers.html
@@ -374,6 +388,8 @@ AWS documentation:
 [aws-s3-lambda]: https://docs.aws.amazon.com/lambda/latest/dg/with-s3.html
 [aws-sns-lambda]: https://docs.aws.amazon.com/lambda/latest/dg/with-sns.html
 [aws-kinesis]: https://docs.aws.amazon.com/lambda/latest/dg/with-kinesis.html
+[aws-kinesis-params]: https://docs.aws.amazon.com/lambda/latest/dg/services-kinesis-parameters.html
+[aws-kinesis-batch]: https://docs.aws.amazon.com/lambda/latest/dg/services-kinesis-batchfailurereporting.html
 [aws-eb-rules]: https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-rules.html
 [aws-url-auth]: https://docs.aws.amazon.com/lambda/latest/dg/urls-auth.html
 [aws-s3-events]: https://docs.aws.amazon.com/AmazonS3/latest/userguide/EventNotifications.html
