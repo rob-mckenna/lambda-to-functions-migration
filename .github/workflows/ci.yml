@@ -58,6 +58,9 @@ jobs:
       - name: Repository script tests (check-agnostic, docs-check)
         run: node --test "tests/scripts/*.test.*"
 
+      - name: AWS effects recorder self-tests (aws/test-support/node)
+        run: node --test "aws/test-support/node/test/*.test.mjs"
+
       - name: Function tests (every tracked package.json under aws/functions that defines a test script)
         run: |
           found=0

@@ -1,0 +1,238 @@
+{
+  "schemaVersion": 1,
+  "scenario": "duplicate-delivery",
+  "functions": {
+    "bx-intake-splitter": {
+      "invocations": [
+        {
+          "input": "duplicate-delivery/bx-intake-splitter/01",
+          "result": {
+            "type": "success"
+          },
+          "effects": [
+            {
+              "kind": "object.put",
+              "store": "bx-staged",
+              "key": "<BATCH_ID:1>/part-1.dat",
+              "contentType": "text/plain",
+              "content": {
+                "byteLength": 365,
+                "lineCount": 5,
+                "sha256": "111a9178976d6e1e8241bc9e210317c24088cc9d592b4da6841773cf434939a4"
+              }
+            },
+            {
+              "kind": "object.put",
+              "store": "bx-staged",
+              "key": "<BATCH_ID:1>/part-2.dat",
+              "contentType": "text/plain",
+              "content": {
+                "byteLength": 383,
+                "lineCount": 4,
+                "sha256": "1195249205a5805433b0f14891dc355e34053835a0b7ea4fd7128bbd3d78e65a"
+              }
+            },
+            {
+              "kind": "object.put",
+              "store": "bx-staged",
+              "key": "<BATCH_ID:1>/part-3.dat",
+              "contentType": "text/plain",
+              "content": {
+                "byteLength": 71,
+                "lineCount": 1,
+                "sha256": "86d5b5903087cd12b37a430ecaf9e3ccd36f10186eed3cbf6a2a22b6829c53d3"
+              }
+            },
+            {
+              "kind": "message.send",
+              "queue": "bx-validate",
+              "body": {
+                "batchId": "<BATCH_ID:1>",
+                "detailCount": 5,
+                "partCount": 3,
+                "partNumber": 1,
+                "recordType": "NEW",
+                "schemaVersion": "1",
+                "stagedObject": {
+                  "bucket": "bx-staged",
+                  "key": "<BATCH_ID:1>/part-1.dat"
+                }
+              }
+            },
+            {
+              "kind": "message.send",
+              "queue": "bx-validate",
+              "body": {
+                "batchId": "<BATCH_ID:1>",
+                "detailCount": 4,
+                "partCount": 3,
+                "partNumber": 2,
+                "recordType": "CHANGE",
+                "schemaVersion": "1",
+                "stagedObject": {
+                  "bucket": "bx-staged",
+                  "key": "<BATCH_ID:1>/part-2.dat"
+                }
+              }
+            },
+            {
+              "kind": "message.send",
+              "queue": "bx-validate",
+              "body": {
+                "batchId": "<BATCH_ID:1>",
+                "detailCount": 1,
+                "partCount": 3,
+                "partNumber": 3,
+                "recordType": "CLOSE",
+                "schemaVersion": "1",
+                "stagedObject": {
+                  "bucket": "bx-staged",
+                  "key": "<BATCH_ID:1>/part-3.dat"
+                }
+              }
+            },
+            {
+              "kind": "item.write",
+              "table": "bx-batches",
+              "operation": "put",
+              "key": {
+                "batchId": "<BATCH_ID:1>"
+              },
+              "condition": {
+                "type": "not_exists"
+              },
+              "outcome": "applied",
+              "attributes": {
+                "batchId": "<BATCH_ID:1>",
+                "partsValidated": 0,
+                "receivedAt": "<TIMESTAMP:1>",
+                "status": "RECEIVED",
+                "updatedAt": "<TIMESTAMP:1>",
+                "version": 0
+              }
+            }
+          ]
+        },
+        {
+          "input": "duplicate-delivery/bx-intake-splitter/02",
+          "result": {
+            "type": "success"
+          },
+          "effects": [
+            {
+              "kind": "item.write",
+              "table": "bx-batches",
+              "operation": "put",
+              "key": {
+                "batchId": "<BATCH_ID:1>"
+              },
+              "condition": {
+                "type": "not_exists"
+              },
+              "outcome": "condition-failed",
+              "attributes": {
+                "batchId": "<BATCH_ID:1>",
+                "partsValidated": 0,
+                "receivedAt": "<TIMESTAMP:1>",
+                "status": "RECEIVED",
+                "updatedAt": "<TIMESTAMP:1>",
+                "version": 0
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "bx-release-router": {
+      "invocations": [
+        {
+          "input": "duplicate-delivery/bx-release-router/01",
+          "result": {
+            "type": "success"
+          },
+          "effects": [
+            {
+              "kind": "object.put",
+              "store": "bx-releases",
+              "key": "<BATCH_ID:1>/manifest.json",
+              "contentType": "application/json",
+              "content": {
+                "byteLength": 117,
+                "lineCount": 1,
+                "sha256": "39c725410450c322ce89cc5aa8a9e11c60f94cb3b36404d21c2714049f299218"
+              }
+            },
+            {
+              "kind": "item.write",
+              "table": "bx-batches",
+              "operation": "update",
+              "key": {
+                "batchId": "<BATCH_ID:1>"
+              },
+              "condition": {
+                "expectedStatus": "VALIDATED",
+                "type": "status_equals"
+              },
+              "outcome": "applied",
+              "attributes": {
+                "increment": {
+                  "version": 1
+                },
+                "set": {
+                  "status": "RELEASED",
+                  "updatedAt": "<TIMESTAMP:1>"
+                }
+              }
+            },
+            {
+              "kind": "handoff.send",
+              "target": "bx-notify-sender",
+              "mode": "async",
+              "payload": {
+                "batchId": "<BATCH_ID:1>",
+                "idempotencyKey": "<IDEMPOTENCY_KEY:1>",
+                "manifest": {
+                  "bucket": "bx-releases",
+                  "key": "<BATCH_ID:1>/manifest.json"
+                },
+                "schemaVersion": "1",
+                "status": "RELEASED",
+                "target": "partner-api"
+              }
+            }
+          ]
+        },
+        {
+          "input": "duplicate-delivery/bx-release-router/02",
+          "result": {
+            "type": "success"
+          },
+          "effects": [
+            {
+              "kind": "item.write",
+              "table": "bx-batches",
+              "operation": "update",
+              "key": {
+                "batchId": "<BATCH_ID:1>"
+              },
+              "condition": {
+                "expectedStatus": "VALIDATED",
+                "type": "status_equals"
+              },
+              "outcome": "condition-failed",
+              "attributes": {
+                "increment": {
+                  "version": 1
+                },
+                "set": {
+                  "status": "RELEASED",
+                  "updatedAt": "<TIMESTAMP:1>"
+                }
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,61 @@
+{
+  "schemaVersion": 1,
+  "scenario": "malformed-trailer",
+  "functions": {
+    "bx-intake-splitter": {
+      "invocations": [
+        {
+          "input": "malformed-trailer/bx-intake-splitter/01",
+          "result": {
+            "type": "success"
+          },
+          "effects": [
+            {
+              "kind": "item.write",
+              "table": "bx-batches",
+              "operation": "put",
+              "key": {
+                "batchId": "<BATCH_ID:1>"
+              },
+              "condition": {
+                "type": "not_exists"
+              },
+              "outcome": "applied",
+              "attributes": {
+                "batchId": "<BATCH_ID:1>",
+                "partsValidated": 0,
+                "receivedAt": "<TIMESTAMP:1>",
+                "status": "RECEIVED",
+                "updatedAt": "<TIMESTAMP:1>",
+                "version": 0
+              }
+            },
+            {
+              "kind": "item.write",
+              "table": "bx-batches",
+              "operation": "update",
+              "key": {
+                "batchId": "<BATCH_ID:1>"
+              },
+              "condition": {
+                "expectedVersion": 0,
+                "type": "version_equals"
+              },
+              "outcome": "applied",
+              "attributes": {
+                "increment": {
+                  "version": 1
+                },
+                "set": {
+                  "rejectReason": "trailer count 11 but 10 detail records",
+                  "status": "REJECTED",
+                  "updatedAt": "<TIMESTAMP:1>"
+                }
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

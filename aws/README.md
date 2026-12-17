@@ -11,4 +11,5 @@ changes only through a maintainer ADR.
 | `template.yaml` | AWS SAM template: six functions, buckets, queues, topic, tables, secret and schedule |
 | `functions/<function-name>/` | One folder per Lambda function, with its characterization tests |
 | [`events/`](events/) | Sample events for each function |
+| [`test-support/`](test-support/) | The offline effects recorder (Node and Java) that the characterization tests use |
 | [`terraform/`](terraform/) | An equivalent Terraform definition of the estate (validated, never deployed) |
