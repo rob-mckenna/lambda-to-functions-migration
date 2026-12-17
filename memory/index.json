@@ -528,5 +528,15 @@
     "status": "active",
     "createdAt": "2026-12-17T06:46:54.061Z",
     "updatedAt": "2026-12-17T06:46:54.061Z"
+  },
+  {
+    "id": "e6d33d3d-a6f4-46e9-bb25-f9a485e5ed22",
+    "class": "DECISION",
+    "loadGuidance": "ALWAYS",
+    "title": "Participant source templates carry neutral comments only",
+    "path": ".squad\\decisions\\inbox\\rob-mckenna-via-copilot-participant-source-templates-carry-neutral-comments-only-e6d33d3d.md",
+    "status": "active",
+    "createdAt": "2026-12-17T08:00:27.935Z",
+    "updatedAt": "2026-12-17T08:00:27.935Z"
   }
 ]
