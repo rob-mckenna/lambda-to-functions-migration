@@ -488,5 +488,15 @@
     "status": "active",
     "createdAt": "2026-12-17T02:55:43.523Z",
     "updatedAt": "2026-12-17T02:55:43.523Z"
+  },
+  {
+    "id": "4f0a6333-76f2-4f3d-9005-e9ac55b2e97a",
+    "class": "DECISION",
+    "loadGuidance": "ALWAYS",
+    "title": "DP-3 platform-neutral JSON payloads",
+    "path": ".squad\\decisions\\inbox\\rob-mckenna-via-copilot-dp-3-platform-neutral-json-payloads-4f0a6333.md",
+    "status": "active",
+    "createdAt": "2026-12-17T02:58:12.228Z",
+    "updatedAt": "2026-12-17T02:58:12.228Z"
   }
 ]
