@@ -43,7 +43,7 @@ async function setup({ scenario = 'concurrent-last-part', dynamoOverrides = {}, 
   const rec = new EffectsRecorder({ scenario });
   rec.tokens.pattern('BATCH_ID', /BX-601104-v-0001/).literal('TIMESTAMP', NOW);
   const clients = rec.clients();
-  const env = { BATCHES_TABLE_NAME: rec.estate.name('table', 'bx-batches'), RECORDS_TABLE_NAME: rec.estate.name('table', 'bx-records') };
+  const env = { BATCHES_TABLE_NAME: rec.estate.name('table', 'bx-batches'), RECORDS_TABLE_NAME: rec.estate.name('table', 'bx-records'), STAGED_BUCKET_NAME: rec.estate.name('bucket', 'bx-staged') };
   const sent = [];
   const spy = (client) => ({ send: (command) => { sent.push(command); return client.send(command); } });
   const sleeps = [];
@@ -63,7 +63,7 @@ async function setup({ scenario = 'concurrent-last-part', dynamoOverrides = {}, 
     partNumber: part.partNumber,
     partCount: 3,
     recordType: part.recordType,
-    stagedObject: { bucket: rec.estate.name('bucket', 'bx-staged'), key: `${BATCH_ID}/part-${part.partNumber}.dat` },
+    stagedObject: { bucket: 'bx-staged', key: `${BATCH_ID}/part-${part.partNumber}.dat` },
     detailCount: part.lines.length,
     ...extra,
   });
@@ -284,6 +284,20 @@ test('a second completion of the last part loses the version check: one applied 
   assert.equal(t.dynamo.items('bx-records').length, 1, 'a part written twice stays one set of items');
 });
 
+test('the staged file is read from the bucket in the environment, whatever label the message carries', async () => {
+  const t = await setup();
+  const [first] = await fileParts();
+  t.dynamo.seed('bx-batches', [RECEIVED]);
+  t.stage(first);
+
+  const labelled = t.message('msg-1', t.partMessage(first, { stagedObject: { bucket: 'bx-staged', key: `${BATCH_ID}/part-1.dat` } }));
+  assert.deepEqual(await t.invoke(1, [labelled]), { batchItemFailures: [] });
+  const [read] = t.sent.filter((command) => command.constructor.name === 'GetObjectCommand');
+  assert.equal(read.input.Bucket, t.env.STAGED_BUCKET_NAME);
+  assert.notEqual(read.input.Bucket, 'bx-staged');
+  assert.equal(read.input.Key, `${BATCH_ID}/part-1.dat`);
+});
+
 test('a part that arrives after the batch was finalized is not counted', async () => {
   const t = await setup();
   const [first] = await fileParts();
@@ -344,8 +358,8 @@ test('items that stay unprocessed after the last attempt fail the message, with 
     sleep: async (ms) => { sleeps.push(ms); },
     random: () => 0.5,
   };
-  const handler = createHandler(deps, { BATCHES_TABLE_NAME: 'batches', RECORDS_TABLE_NAME: 'records' });
-  const body = JSON.stringify({ schemaVersion: '1', batchId: BATCH_ID, partNumber: 1, partCount: 3, recordType: 'NEW', stagedObject: { bucket: 'staged', key: 'k' }, detailCount: 1 });
+  const handler = createHandler(deps, { BATCHES_TABLE_NAME: 'batches', RECORDS_TABLE_NAME: 'records', STAGED_BUCKET_NAME: 'staged' });
+  const body = JSON.stringify({ schemaVersion: '1', batchId: BATCH_ID, partNumber: 1, partCount: 3, recordType: 'NEW', stagedObject: { bucket: 'bx-staged', key: 'k' }, detailCount: 1 });
   const result = await handler({ Records: [{ messageId: 'msg-1', body, attributes: { ApproximateReceiveCount: '1' } }] }, {});
   assert.deepEqual(result, { batchItemFailures: [{ itemIdentifier: 'msg-1' }] });
   assert.deepEqual(sleeps, [50, 100, 200, 400]);

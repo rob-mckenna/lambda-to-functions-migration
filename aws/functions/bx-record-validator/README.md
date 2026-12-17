@@ -11,11 +11,12 @@ failed validation). Messages that cannot be processed are returned in `batchItem
 |---|---|
 | Handler | `src/index.handler` |
 | Trigger | SQS validate queue, batch size 10, partial batch responses |
-| Environment | `RECORDS_TABLE_NAME`, `BATCHES_TABLE_NAME` |
+| Environment | `RECORDS_TABLE_NAME`, `BATCHES_TABLE_NAME`, `STAGED_BUCKET_NAME` |
 | Permissions | `s3:GetObject` on the staged bucket, `dynamodb:BatchWriteItem` on the records table, `dynamodb:UpdateItem` on the batches table |
 
 A part message is JSON: `schemaVersion`, `batchId`, `partNumber`, `partCount`, `recordType`, `stagedObject`
-(`bucket`, `key`) and `detailCount`. A sample batch is in [`aws/events/bx-record-validator/`](../../events/bx-record-validator/).
+(`bucket`, `key`) and `detailCount`. The file is read from the bucket named by `STAGED_BUCKET_NAME` at the key in
+`stagedObject.key`; `stagedObject.bucket` is the logical label of that bucket (`bx-staged`), not an address. A sample batch is in [`aws/events/bx-record-validator/`](../../events/bx-record-validator/).
 
 Run the tests (Node.js built-in runner; they run the handler against the recorder in `aws/test-support`):
 

@@ -904,6 +904,7 @@ Resources:
         Variables:
           BATCHES_TABLE_NAME: !Ref BatchesTable
           RECORDS_TABLE_NAME: !Ref RecordsTable
+          STAGED_BUCKET_NAME: !Ref StagedBucket
           POWERTOOLS_SERVICE_NAME: bx-record-validator
           POWERTOOLS_LOG_LEVEL: INFO
       Events:

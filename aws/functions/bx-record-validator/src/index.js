@@ -18,9 +18,11 @@ function createHandler(deps, env) {
   const { s3, dynamo, logger, now, sleep, random } = deps;
   const recordsTable = env.RECORDS_TABLE_NAME;
   const batchesTable = env.BATCHES_TABLE_NAME;
+  const stagedBucket = env.STAGED_BUCKET_NAME;
 
+  // The part message labels the bucket; the bucket that is read comes from the environment.
   async function readPart(part) {
-    const object = await s3.send(new GetObjectCommand({ Bucket: part.stagedObject.bucket, Key: part.stagedObject.key }));
+    const object = await s3.send(new GetObjectCommand({ Bucket: stagedBucket, Key: part.stagedObject.key }));
     return object.Body.transformToString();
   }
 

@@ -3,7 +3,7 @@
     {
       "messageId": "EXAMPLE-MESSAGE-ID-1",
       "receiptHandle": "EXAMPLE-RECEIPT-HANDLE-1",
-      "body": "{\"schemaVersion\":\"1\",\"batchId\":\"BX-601104-v-0001\",\"partNumber\":1,\"partCount\":3,\"recordType\":\"NEW\",\"stagedObject\":{\"bucket\":\"example-staged-bucket\",\"key\":\"BX-601104-v-0001/part-1.dat\"},\"detailCount\":5}",
+      "body": "{\"schemaVersion\":\"1\",\"batchId\":\"BX-601104-v-0001\",\"partNumber\":1,\"partCount\":3,\"recordType\":\"NEW\",\"stagedObject\":{\"bucket\":\"bx-staged\",\"key\":\"BX-601104-v-0001/part-1.dat\"},\"detailCount\":5}",
       "attributes": {
         "ApproximateReceiveCount": "1",
         "SentTimestamp": "1797489000000",
@@ -19,7 +19,7 @@
     {
       "messageId": "EXAMPLE-MESSAGE-ID-2",
       "receiptHandle": "EXAMPLE-RECEIPT-HANDLE-2",
-      "body": "{\"schemaVersion\":\"1\",\"batchId\":\"BX-601104-v-0001\",\"partNumber\":2,\"partCount\":3,\"recordType\":\"CHANGE\",\"stagedObject\":{\"bucket\":\"example-staged-bucket\",\"key\":\"BX-601104-v-0001/part-2.dat\"},\"detailCount\":4}",
+      "body": "{\"schemaVersion\":\"1\",\"batchId\":\"BX-601104-v-0001\",\"partNumber\":2,\"partCount\":3,\"recordType\":\"CHANGE\",\"stagedObject\":{\"bucket\":\"bx-staged\",\"key\":\"BX-601104-v-0001/part-2.dat\"},\"detailCount\":4}",
       "attributes": {
         "ApproximateReceiveCount": "1",
         "SentTimestamp": "1797489000000",
@@ -35,7 +35,7 @@
     {
       "messageId": "EXAMPLE-MESSAGE-ID-3",
       "receiptHandle": "EXAMPLE-RECEIPT-HANDLE-3",
-      "body": "{\"schemaVersion\":\"1\",\"batchId\":\"BX-601104-v-0001\",\"partNumber\":3,\"partCount\":3,\"recordType\":\"CLOSE\",\"stagedObject\":{\"bucket\":\"example-staged-bucket\",\"key\":\"BX-601104-v-0001/part-3.dat\"},\"detailCount\":1}",
+      "body": "{\"schemaVersion\":\"1\",\"batchId\":\"BX-601104-v-0001\",\"partNumber\":3,\"partCount\":3,\"recordType\":\"CLOSE\",\"stagedObject\":{\"bucket\":\"bx-staged\",\"key\":\"BX-601104-v-0001/part-3.dat\"},\"detailCount\":1}",
       "attributes": {
         "ApproximateReceiveCount": "1",
         "SentTimestamp": "1797489000000",
