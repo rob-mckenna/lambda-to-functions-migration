@@ -67,11 +67,16 @@ not what the Azure functions must do internally.
 A write that a condition rejects is still an effect, with `outcome: "condition-failed"`. An `item.write` update
 records its intent, not the resulting item: `attributes.set` holds assigned values and `attributes.increment` holds
 counter increments. This maps to Cosmos DB patch operations (`set` and `incr`) as well as to DynamoDB update
-expressions. A `put` records the whole item in `attributes`, and a `batch-put` records its `items`. The condition
+expressions. A `put` records the whole item in `attributes`, and a `batch-put` records its `items`. A `batch-put` is
+one write call together with that call's retry rounds for unprocessed items, so two parts of a batch written by two
+calls are two effects; its `key` is the partition key that all of its items share. The condition
 `not_exists` is a create that only succeeds when the item is absent. An `item.query` records its key condition in
 `key`, including a range test on the sort key, for example
 `{ "status": "RELEASED", "updatedAt": { "before": "<TIMESTAMP:1>" } }`: the age test is part of the key condition, not
-a filter applied after the read.
+a filter applied after the read. The range operators are `<`, `<=`, `>` and `>=`, recorded as `before`, `atOrBefore`,
+`after` and `atOrAfter`; `BETWEEN` and `begins_with` aren't part of the vocabulary, and a function that uses one is a
+violation. The `eventType` of an `event.publish` is the SNS `Subject`; a message attribute named `eventType` is an
+ordinary attribute and never stands in for it.
 
 ## Parity rules
 
@@ -133,6 +138,10 @@ name never shows up as a difference.
 | `bx-notify-sender` as a hand-off target | Lambda function | `notify` queue (async), or HTTPS (sync) |
 | `bx-<name>` functions | Lambda functions | Functions `<name>` in the three function apps |
 
+Index names are part of the table definition and appear literally in function code and in the golden files. Every
+other resource (tables, queues, buckets, the topic, the secret, the notify function and the partner endpoint) reaches
+a function through its environment as an opaque value.
+
 ## Normalization
 
 Normalization makes AWS and Azure output comparable and keeps the files reviewable.
@@ -159,14 +168,15 @@ Normalization makes AWS and Azure output comparable and keeps the files reviewab
    string on the wire is recorded as the parsed object. Object bodies are recorded as a digest
    (`byteLength`, `lineCount`, `sha256` over the UTF-8 bytes, LF line ends), not as text. A number that isn't an
    integer is rounded to 6 decimal places and written in its shortest decimal form, with no exponent; `NaN` and
-   infinities are never recorded. Integers stay integers, and a `Count` metric value is an integer.
+   infinities are never recorded. Integers stay integers, and a `Count` metric value is an integer. The fields of an
+   effect are written in the order of that kind's properties in [`schema.json`](schema.json), with `kind` first.
 5. **Canonical order.** Unordered things are sorted so a harmless reordering isn't a diff. Within an invocation,
    `effects` sort by `kind` in the order of the Effects table, then by the effect's identity from the table below,
-   then by emission order. Items in a `batch-put` sort by their `recordId`, invocations by input id, and
-   `failedMessages` by message ID. An identity is its fields, in the listed order, joined with a line feed. Fields
-   that are objects are written as canonical JSON, and the identity is compared as a string in UTF-16 code unit
-   order. Sorting uses the identity with its tokens reduced to their kind (`<BATCH_ID:3>` is `<BATCH_ID>`), so token
-   numbering can't change the order.
+   then by emission order. Items in a `batch-put` sort by their `recordId`, the `keys` of an `item.query` by their
+   canonical JSON, invocations by input id, and `failedMessages` by message ID. An identity is its fields, in the
+   listed order, joined with a line feed. Fields that are objects are written as canonical JSON, and the identity is
+   compared as a string in UTF-16 code unit order. Sorting uses the identity with its tokens reduced to their kind
+   (`<BATCH_ID:3>` is `<BATCH_ID>`), so token numbering can't change the order.
 6. **Errors are codes.** A failed invocation records an error code from the closed list under
    [Results](#results), not the message text or a stack trace. The platform behaviours that follow a failure (SQS
    redrive, Lambda asynchronous retries, the on-failure destination) are performed by AWS, not by a function, so they

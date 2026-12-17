@@ -1,0 +1,18 @@
+{
+  "name": "bx-test-support",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Offline effects recorder for the Batch Exchange characterization tests. Node.js: fake AWS SDK v3 clients and an HTTP stub for the partner API that emit the golden-file schema.",
+  "license": "MIT",
+  "type": "module",
+  "main": "src/index.mjs",
+  "exports": {
+    ".": "./src/index.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test \"test/*.test.mjs\""
+  }
+}

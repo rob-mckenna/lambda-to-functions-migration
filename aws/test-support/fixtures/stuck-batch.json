@@ -1,0 +1,234 @@
+{
+  "schemaVersion": 1,
+  "scenario": "stuck-batch",
+  "functions": {
+    "bx-status-reconciler": {
+      "invocations": [
+        {
+          "input": "stuck-batch/bx-status-reconciler/01",
+          "result": {
+            "type": "success"
+          },
+          "effects": [
+            {
+              "kind": "item.write",
+              "table": "bx-batches",
+              "operation": "update",
+              "key": {
+                "batchId": "BX-700001"
+              },
+              "condition": {
+                "expectedVersion": 2,
+                "type": "version_equals"
+              },
+              "outcome": "applied",
+              "attributes": {
+                "increment": {
+                  "version": 1
+                },
+                "set": {
+                  "notifyReceipt": "<RECEIPT_ID:1>",
+                  "updatedAt": "<TIMESTAMP:1>"
+                }
+              }
+            },
+            {
+              "kind": "item.write",
+              "table": "bx-batches",
+              "operation": "update",
+              "key": {
+                "batchId": "BX-700002"
+              },
+              "condition": {
+                "expectedVersion": 1,
+                "type": "version_equals"
+              },
+              "outcome": "applied",
+              "attributes": {
+                "increment": {
+                  "version": 1
+                },
+                "set": {
+                  "notifyReceipt": "<RECEIPT_ID:2>",
+                  "updatedAt": "<TIMESTAMP:1>"
+                }
+              }
+            },
+            {
+              "kind": "item.query",
+              "table": "bx-batches",
+              "index": "status-index",
+              "key": {
+                "status": "RECEIVED"
+              },
+              "pages": 1,
+              "itemCount": 1,
+              "keys": [
+                {
+                  "batchId": "BX-700004"
+                }
+              ]
+            },
+            {
+              "kind": "item.query",
+              "table": "bx-batches",
+              "index": "status-index",
+              "key": {
+                "status": "RELEASED",
+                "updatedAt": {
+                  "before": "<TIMESTAMP:2>"
+                }
+              },
+              "pages": 2,
+              "itemCount": 2,
+              "keys": [
+                {
+                  "batchId": "BX-700001"
+                },
+                {
+                  "batchId": "BX-700002"
+                }
+              ]
+            },
+            {
+              "kind": "handoff.send",
+              "target": "bx-notify-sender",
+              "mode": "sync",
+              "payload": {
+                "batchId": "BX-700001",
+                "idempotencyKey": "<IDEMPOTENCY_KEY:1>",
+                "manifest": {
+                  "bucket": "bx-releases",
+                  "key": "BX-700001/manifest.json"
+                },
+                "schemaVersion": "1",
+                "status": "RELEASED",
+                "target": "partner-api"
+              },
+              "response": {
+                "receiptId": "<RECEIPT_ID:1>"
+              }
+            },
+            {
+              "kind": "handoff.send",
+              "target": "bx-notify-sender",
+              "mode": "sync",
+              "payload": {
+                "batchId": "BX-700002",
+                "idempotencyKey": "<IDEMPOTENCY_KEY:2>",
+                "manifest": {
+                  "bucket": "bx-releases",
+                  "key": "BX-700002/manifest.json"
+                },
+                "schemaVersion": "1",
+                "status": "RELEASED",
+                "target": "partner-api"
+              },
+              "response": {
+                "receiptId": "<RECEIPT_ID:2>"
+              }
+            },
+            {
+              "kind": "metric.emit",
+              "namespace": "BatchExchange",
+              "name": "DriftedBatches",
+              "unit": "Count",
+              "value": 1,
+              "dimensions": {
+                "Status": "RECEIVED"
+              }
+            },
+            {
+              "kind": "metric.emit",
+              "namespace": "BatchExchange",
+              "name": "StuckBatches",
+              "unit": "Count",
+              "value": 2,
+              "dimensions": {
+                "Status": "RELEASED"
+              }
+            },
+            {
+              "kind": "log.entry",
+              "level": "INFO",
+              "message": "Reconciled",
+              "correlation": {
+                "batchId": "BX-700001"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "bx-notify-sender": {
+      "invocations": [
+        {
+          "input": "stuck-batch/bx-notify-sender/01",
+          "result": {
+            "returned": {
+              "receiptId": "<RECEIPT_ID:1>"
+            },
+            "type": "success"
+          },
+          "effects": [
+            {
+              "kind": "secret.read",
+              "secretId": "bx/partner-api"
+            },
+            {
+              "kind": "http.call",
+              "target": "partner-api",
+              "method": "POST",
+              "path": "/notify",
+              "headers": {
+                "contentType": "application/json",
+                "idempotencyKey": "<IDEMPOTENCY_KEY:1>"
+              },
+              "body": {
+                "batchId": "BX-700001",
+                "status": "RELEASED"
+              },
+              "timeoutMs": 1000,
+              "attempt": 1,
+              "outcome": {
+                "status": 200,
+                "type": "response"
+              }
+            }
+          ]
+        },
+        {
+          "input": "stuck-batch/bx-notify-sender/02",
+          "result": {
+            "returned": {
+              "receiptId": "<RECEIPT_ID:2>"
+            },
+            "type": "success"
+          },
+          "effects": [
+            {
+              "kind": "http.call",
+              "target": "partner-api",
+              "method": "POST",
+              "path": "/notify",
+              "headers": {
+                "contentType": "application/json",
+                "idempotencyKey": "<IDEMPOTENCY_KEY:2>"
+              },
+              "body": {
+                "batchId": "BX-700002",
+                "status": "RELEASED"
+              },
+              "timeoutMs": 1000,
+              "attempt": 1,
+              "outcome": {
+                "status": 200,
+                "type": "response"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+}
