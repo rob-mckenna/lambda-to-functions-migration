@@ -1,0 +1,52 @@
+{
+  "Records": [
+    {
+      "messageId": "EXAMPLE-MESSAGE-ID-1",
+      "receiptHandle": "EXAMPLE-RECEIPT-HANDLE-1",
+      "body": "{\"schemaVersion\":\"1\",\"batchId\":\"BX-601104-v-0001\",\"partNumber\":1,\"partCount\":3,\"recordType\":\"NEW\",\"stagedObject\":{\"bucket\":\"example-staged-bucket\",\"key\":\"BX-601104-v-0001/part-1.dat\"},\"detailCount\":5}",
+      "attributes": {
+        "ApproximateReceiveCount": "1",
+        "SentTimestamp": "1797489000000",
+        "SenderId": "EXAMPLE-SENDER",
+        "ApproximateFirstReceiveTimestamp": "1797489000100"
+      },
+      "messageAttributes": {},
+      "md5OfBody": "00000000000000000000000000000001",
+      "eventSource": "aws:sqs",
+      "eventSourceARN": "arn:aws:sqs:us-east-1:ACCOUNT_ID:bx-validate",
+      "awsRegion": "us-east-1"
+    },
+    {
+      "messageId": "EXAMPLE-MESSAGE-ID-2",
+      "receiptHandle": "EXAMPLE-RECEIPT-HANDLE-2",
+      "body": "{\"schemaVersion\":\"1\",\"batchId\":\"BX-601104-v-0001\",\"partNumber\":2,\"partCount\":3,\"recordType\":\"CHANGE\",\"stagedObject\":{\"bucket\":\"example-staged-bucket\",\"key\":\"BX-601104-v-0001/part-2.dat\"},\"detailCount\":4}",
+      "attributes": {
+        "ApproximateReceiveCount": "1",
+        "SentTimestamp": "1797489000000",
+        "SenderId": "EXAMPLE-SENDER",
+        "ApproximateFirstReceiveTimestamp": "1797489000100"
+      },
+      "messageAttributes": {},
+      "md5OfBody": "00000000000000000000000000000002",
+      "eventSource": "aws:sqs",
+      "eventSourceARN": "arn:aws:sqs:us-east-1:ACCOUNT_ID:bx-validate",
+      "awsRegion": "us-east-1"
+    },
+    {
+      "messageId": "EXAMPLE-MESSAGE-ID-3",
+      "receiptHandle": "EXAMPLE-RECEIPT-HANDLE-3",
+      "body": "{\"schemaVersion\":\"1\",\"batchId\":\"BX-601104-v-0001\",\"partNumber\":3,\"partCount\":3,\"recordType\":\"CLOSE\",\"stagedObject\":{\"bucket\":\"example-staged-bucket\",\"key\":\"BX-601104-v-0001/part-3.dat\"},\"detailCount\":1}",
+      "attributes": {
+        "ApproximateReceiveCount": "1",
+        "SentTimestamp": "1797489000000",
+        "SenderId": "EXAMPLE-SENDER",
+        "ApproximateFirstReceiveTimestamp": "1797489000100"
+      },
+      "messageAttributes": {},
+      "md5OfBody": "00000000000000000000000000000003",
+      "eventSource": "aws:sqs",
+      "eventSourceARN": "arn:aws:sqs:us-east-1:ACCOUNT_ID:bx-validate",
+      "awsRegion": "us-east-1"
+    }
+  ]
+}
