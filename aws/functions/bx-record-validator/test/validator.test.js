@@ -2,14 +2,6 @@
 
 // Characterization tests: each one runs the handler against the effects recorder's doubles and checks what the
 // function does to the outside world, not only what it returns.
-//
-// Hazard map (see also the pull request that added this file):
-//   H02  SQS partial batch response and the dead-letter queue after three receives
-//          src/index.js, the loop in the returned handler that collects `batchItemFailures`
-//          tests: "partial batch response: ..." and "a failure of one message ...", "the same poison message ..."
-//   H04  Conditional writes: a status condition on the counters and a version check on the final status
-//          src/index.js, `countPart` (status condition) and `finalize` (version check)
-//          tests: "the last part sets the final status ...", "concurrent last part ...", "a second completion ..."
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
