@@ -6,13 +6,17 @@ import { fileURLToPath } from "node:url";
 
 import { parseYaml } from "../../scripts/cfn-yaml-lib.mjs";
 
-// Template-level facets of the deliberate migration hazards (SQUAD_BOOTSTRAP.md §4.4, the hazard matrix in
-// tests/scenarios.md): the parts no characterization scenario can observe offline because the platform performs them
-// (SQS redrive, Lambda async retries and destinations, VPC attachment, X-Ray tracing, runtimes), plus the
-// least-privilege shape of the six execution roles. Offline: it only reads aws/template.yaml.
+// Template-level facets of the deliberate migration hazards (the hazard matrix in tests/scenarios.md): the parts no
+// characterization scenario can observe offline because the platform performs them (SQS redrive, Lambda async retries
+// and destinations, VPC attachment, X-Ray tracing, runtimes), plus the exact least-privilege shape of the six
+// execution roles. Offline: it only reads aws/template.yaml.
 //
 // Every check is a function of a parsed template, so the mutation tests at the bottom can break a copy of the template
 // the way a careless edit would and prove the check fails with the hazard's id in the message.
+//
+// Deliberate gaps, kept as written on purpose and not asserted either way: the DynamoDB stream event source has no
+// retry bound, record-age bound or failure destination (a poison record blocks its shard until it ages out of the
+// stream), and the status topic has no KMS key.
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const templateSource = fs.readFileSync(path.join(root, "aws", "template.yaml"), "utf8");
@@ -27,51 +31,89 @@ const FUNCTIONS = {
   StatusReconcilerFunction: { name: "bx-status-reconciler", runtime: "java17", role: "StatusReconcilerRole" },
 };
 
-// Every action each role holds, other than its own log writes and the two X-Ray put actions. A change here is a change
-// to the RBAC mapping in the assessment, so it has to be made on purpose, in this table and in the template.
-const EXPECTED_ACTIONS = {
+// The exact (action, resource) pairs each role may be allowed, and nothing else. A resource is written as the template
+// states it: "*", "Ref:<id>", "GetAtt:<id>.<attribute>" or "Sub:<string>". A change here is a change to the role's
+// permissions, so it has to be made on purpose, in this table and in the template.
+const SQS_READ = ["sqs:DeleteMessage", "sqs:GetQueueAttributes", "sqs:ReceiveMessage"];
+const LOG_ACTIONS = ["logs:CreateLogStream", "logs:PutLogEvents"];
+const XRAY_ACTIONS = ["xray:PutTelemetryRecords", "xray:PutTraceSegments"];
+const ENI_ACTIONS = [
+  "ec2:AssignPrivateIpAddresses",
+  "ec2:CreateNetworkInterface",
+  "ec2:DeleteNetworkInterface",
+  "ec2:DescribeNetworkInterfaces",
+  "ec2:DescribeSubnets",
+  "ec2:UnassignPrivateIpAddresses",
+];
+// The AWS-documented deny for function code: the allowed actions plus ec2:DetachNetworkInterface.
+const ENI_DENY_ACTIONS = sorted([...ENI_ACTIONS, "ec2:DetachNetworkInterface"]);
+
+const common = (logGroupId) => [
+  [LOG_ACTIONS, `GetAtt:${logGroupId}.Arn`],
+  [ENI_ACTIONS, "*"],
+  [XRAY_ACTIONS, "*"],
+];
+
+const ROLE_MATRIX = {
   IntakeSplitterRole: [
-    "dynamodb:PutItem",
-    "dynamodb:UpdateItem",
-    "s3:GetObject",
-    "s3:GetObjectVersion",
-    "s3:PutObject",
-    "sqs:DeleteMessage",
-    "sqs:GetQueueAttributes",
-    "sqs:ReceiveMessage",
-    "sqs:SendMessage",
+    ...common("IntakeSplitterLogGroup"),
+    [SQS_READ, "GetAtt:IntakeQueue.Arn"],
+    [["s3:GetObject", "s3:GetObjectVersion"], "Sub:${LandingBucket.Arn}/incoming/*"],
+    [["s3:PutObject"], "Sub:${StagedBucket.Arn}/*"],
+    [["dynamodb:PutItem", "dynamodb:UpdateItem"], "GetAtt:BatchesTable.Arn"],
+    [["sqs:SendMessage"], "GetAtt:ValidateQueue.Arn"],
   ],
   RecordValidatorRole: [
-    "dynamodb:BatchWriteItem",
-    "dynamodb:UpdateItem",
-    "sqs:DeleteMessage",
-    "sqs:GetQueueAttributes",
-    "sqs:ReceiveMessage",
+    ...common("RecordValidatorLogGroup"),
+    [SQS_READ, "GetAtt:ValidateQueue.Arn"],
+    [["s3:GetObject"], "Sub:${StagedBucket.Arn}/*"],
+    [["dynamodb:BatchWriteItem"], "GetAtt:RecordsTable.Arn"],
+    [["dynamodb:UpdateItem"], "GetAtt:BatchesTable.Arn"],
   ],
   StatusPublisherRole: [
-    "dynamodb:DescribeStream",
-    "dynamodb:GetRecords",
-    "dynamodb:GetShardIterator",
-    "dynamodb:ListStreams",
-    "sns:Publish",
+    ...common("StatusPublisherLogGroup"),
+    [
+      ["dynamodb:DescribeStream", "dynamodb:GetRecords", "dynamodb:GetShardIterator", "dynamodb:ListStreams"],
+      "GetAtt:BatchesTable.StreamArn",
+    ],
+    [["sns:Publish"], "Ref:BatchStatusTopic"],
   ],
   ReleaseRouterRole: [
-    "dynamodb:UpdateItem",
-    "lambda:InvokeFunction",
-    "s3:PutObject",
-    "sqs:DeleteMessage",
-    "sqs:GetQueueAttributes",
-    "sqs:ReceiveMessage",
+    ...common("ReleaseRouterLogGroup"),
+    [SQS_READ, "GetAtt:ReleaseQueue.Arn"],
+    [["s3:PutObject"], "Sub:${ReleasesBucket.Arn}/*"],
+    [["dynamodb:UpdateItem"], "GetAtt:BatchesTable.Arn"],
+    [["lambda:InvokeFunction"], "GetAtt:NotifySenderFunction.Arn"],
   ],
-  NotifySenderRole: ["dynamodb:UpdateItem", "secretsmanager:GetSecretValue", "sqs:SendMessage"],
-  StatusReconcilerRole: ["dynamodb:Query", "dynamodb:UpdateItem", "lambda:InvokeFunction"],
+  NotifySenderRole: [
+    ...common("NotifySenderLogGroup"),
+    [["secretsmanager:GetSecretValue"], "Ref:PartnerApiSecret"],
+    [["dynamodb:UpdateItem"], "GetAtt:BatchesTable.Arn"],
+    [["sqs:SendMessage"], "GetAtt:NotifyDlq.Arn"],
+  ],
+  StatusReconcilerRole: [
+    ...common("StatusReconcilerLogGroup"),
+    [["dynamodb:Query"], "Sub:${BatchesTable.Arn}/index/status-index"],
+    [["dynamodb:UpdateItem"], "GetAtt:BatchesTable.Arn"],
+    [["dynamodb:Query"], "GetAtt:RecordsTable.Arn"],
+    [["lambda:InvokeFunction"], "GetAtt:NotifySenderFunction.Arn"],
+  ],
 };
 
-const XRAY_ACTIONS = ["xray:PutTelemetryRecords", "xray:PutTraceSegments"];
-const VPC_POLICY_NAME = "AWSLambdaVPCAccessExecutionRole";
+const pairsOf = (entries) => entries.flatMap(([actions, resource]) => actions.map((action) => `${action} on ${resource}`));
+
+function resourceKey(value) {
+  if (typeof value === "string") return value;
+  if (getAtt(value)) return `GetAtt:${getAtt(value).join(".")}`;
+  if (typeof sub(value) === "string") return `Sub:${sub(value)}`;
+  if (typeof value?.Ref === "string") return `Ref:${value.Ref}`;
+  return JSON.stringify(value);
+}
 
 const toArray = (value) => (value === undefined ? [] : Array.isArray(value) ? value : [value]);
-const sorted = (values) => [...values].sort();
+function sorted(values) {
+  return [...values].sort();
+}
 const getAtt = (value) => (value && typeof value === "object" ? value["Fn::GetAtt"] : undefined);
 const sub = (value) => (value && typeof value === "object" ? value["Fn::Sub"] : undefined);
 const isRef = (value, name) => Boolean(value) && typeof value === "object" && value.Ref === name;
@@ -157,9 +199,21 @@ function checkH02(t) {
     toArray(validator.properties.FunctionResponseTypes).includes("ReportBatchItemFailures"),
     "H02: bx-record-validator's event source must set FunctionResponseTypes: ReportBatchItemFailures (partial batch response)",
   );
-  assert.equal(validator.properties.BatchSize, 10, "H02: bx-record-validator takes batches of 10 (§4.2)");
+  assert.equal(validator.properties.BatchSize, 10, "H02: bx-record-validator takes batches of 10");
 
-  // §4.3: a queue's visibility timeout is at least 6 times the timeout of the function that reads it.
+  // The partial batch response belongs to the validator's mapping only; no other event source mapping sets it.
+  for (const id of functionIds(t)) {
+    for (const [eventName, event] of Object.entries(resources(t)[id].Properties?.Events ?? {})) {
+      if (id === "RecordValidatorFunction" && event.Type === "SQS") continue;
+      assert.equal(
+        event.Properties?.FunctionResponseTypes,
+        undefined,
+        `H02: only the bx-record-validator queue mapping may set FunctionResponseTypes; ${id}.${eventName} sets it`,
+      );
+    }
+  }
+
+  // A queue's visibility timeout is at least 6 times the timeout of the function that reads it.
   for (const consumer of sqsConsumers(t)) {
     const queueId = getAtt(consumer.properties.Queue)?.[0];
     const timeout = effective(t, consumer.functionId).Timeout;
@@ -240,10 +294,12 @@ function checkH09(t) {
 
     // A VPC-attached function cannot start without permission to manage its network interfaces.
     const { id: roleId, role } = roleOf(t, id);
-    assert.ok(
-      toArray(role.Properties?.ManagedPolicyArns).some((arn) => String(sub(arn) ?? arn).endsWith(`/${VPC_POLICY_NAME}`)),
-      `H09: ${roleId} must attach ${VPC_POLICY_NAME}`,
-    );
+    for (const action of ENI_ACTIONS) {
+      assert.ok(
+        grants(role, action, (resource) => resource === "*"),
+        `H09: ${roleId} must allow ${action} on "*" (Lambda cannot attach the function to the VPC without it)`,
+      );
+    }
   }
   assert.ok(
     effective(t, "NotifySenderFunction").Environment?.Variables?.PARTNER_API_URL,
@@ -297,6 +353,10 @@ function checkH13(t) {
   for (const [id, { runtime }] of Object.entries(FUNCTIONS)) {
     assert.equal(effective(t, id).Runtime, runtime, `H13: ${id} must run on ${runtime}`);
   }
+  assert.equal(t.Globals?.Function?.Architectures, undefined, "H13: Globals.Function must not set Architectures (default architecture)");
+  for (const id of functionIds(t)) {
+    assert.equal(resources(t)[id].Properties?.Architectures, undefined, `H13: ${id} must not set Architectures (default architecture)`);
+  }
   assert.equal(resources(t).ReleaseRouterFunction.Metadata?.BuildMethod, "esbuild", "H13: bx-release-router is the TypeScript (esbuild) function");
 
   const ignored = {};
@@ -312,11 +372,12 @@ function checkH13(t) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Least privilege: one explicit role per function, scoped statements, no wildcards beyond the two AWS requires.
+// Least privilege: one explicit role per function, no managed policies, and exactly the (action, resource) pairs in
+// ROLE_MATRIX plus the explicit Deny that keeps function code away from the network-interface actions.
 // ---------------------------------------------------------------------------------------------------------------------
 function checkIam(t) {
   const seen = new Set();
-  for (const [id, { role: expectedRole }] of Object.entries(FUNCTIONS)) {
+  for (const [id, { name, role: expectedRole }] of Object.entries(FUNCTIONS)) {
     const { id: roleId, role } = roleOf(t, id);
     assert.equal(roleId, expectedRole, `IAM: ${id} must use its own role ${expectedRole}`);
     assert.ok(!seen.has(roleId), `IAM: ${roleId} is shared between functions`);
@@ -325,37 +386,66 @@ function checkIam(t) {
     const principals = toArray(role.Properties?.AssumeRolePolicyDocument?.Statement).map((s) => s.Principal?.Service);
     assert.deepEqual(principals, ["lambda.amazonaws.com"], `IAM: ${roleId} must be assumable by Lambda only`);
 
-    const managed = toArray(role.Properties?.ManagedPolicyArns).map((arn) => String(sub(arn) ?? arn));
-    assert.equal(managed.length, 1, `IAM: ${roleId} attaches only ${VPC_POLICY_NAME} as a managed policy, found ${managed.length}`);
+    assert.equal(role.Properties?.ManagedPolicyArns, undefined, `IAM: ${roleId} must not attach managed policies`);
+    const policies = toArray(role.Properties?.Policies);
+    assert.equal(policies.length, 1, `IAM: ${roleId} must have exactly one inline policy, found ${policies.length}`);
+    assert.equal(policies[0].PolicyName, name, `IAM: ${roleId}'s inline policy must be named ${name}`);
 
+    // The function name the role's log and Deny statements are built from must be the function's actual name.
+    const functionName = sub(effective(t, id).FunctionName);
+    assert.equal(functionName, `\${NamePrefix}-${name.replace(/^bx-/, "")}`, `IAM: ${id} FunctionName must be <prefix>-${name.replace(/^bx-/, "")}`);
+    const logGroupId = id.replace(/Function$/, "LogGroup");
+    assert.equal(sub(resources(t)[logGroupId]?.Properties?.LogGroupName), `/aws/lambda/${functionName}`, `IAM: ${logGroupId} must be named /aws/lambda/<function name>`);
+    assert.ok(isRef(effective(t, id).LoggingConfig?.LogGroup, logGroupId), `IAM: ${id} must log to ${logGroupId}`);
+
+    const allowed = new Set();
+    const denies = [];
     for (const statement of statementsOf(role)) {
       const where = `${roleId} statement ${statement.Sid ?? "(no Sid)"}`;
-      assert.equal(statement.Effect, "Allow", `IAM: ${where} must be Allow`);
-      const actions = toArray(statement.Action);
-      for (const action of actions) {
+      for (const key of Object.keys(statement)) {
+        assert.ok(["Sid", "Effect", "Action", "Resource", "Condition"].includes(key), `IAM: ${where} uses the unexpected key ${key}`);
+      }
+      for (const action of toArray(statement.Action)) {
         assert.ok(action !== "*" && !action.endsWith(":*"), `IAM: ${where} grants the action wildcard ${action}`);
       }
-      const resourceList = toArray(statement.Resource);
-      assert.ok(resourceList.length > 0, `IAM: ${where} has no Resource`);
-      if (resourceList.includes("*")) {
-        assert.deepEqual(sorted(actions), XRAY_ACTIONS, `IAM: ${where} uses Resource "*"; only the two X-Ray put actions may`);
+      assert.ok(toArray(statement.Resource).length > 0 && toArray(statement.Action).length > 0, `IAM: ${where} needs Action and Resource`);
+      if (statement.Effect === "Allow") {
+        assert.equal(statement.Condition, undefined, `IAM: ${where} must not carry a Condition`);
+        for (const action of toArray(statement.Action)) {
+          for (const resource of toArray(statement.Resource)) allowed.add(`${action} on ${resourceKey(resource)}`);
+        }
+      } else {
+        assert.equal(statement.Effect, "Deny", `IAM: ${where} must be Allow or Deny`);
+        const { Sid, ...rest } = statement;
+        denies.push({ ...rest, Action: sorted(toArray(statement.Action)), Resource: toArray(statement.Resource) });
       }
     }
 
-    const actual = sorted(new Set(actionsOf(role).filter((a) => !a.startsWith("logs:") && !a.startsWith("xray:"))));
-    assert.deepEqual(actual, EXPECTED_ACTIONS[roleId], `IAM: ${roleId} actions differ from the documented least-privilege set`);
-
+    const expected = new Set(pairsOf(ROLE_MATRIX[roleId]));
+    const unexpected = [...allowed].filter((pair) => !expected.has(pair)).sort();
+    const missing = [...expected].filter((pair) => !allowed.has(pair)).sort();
     assert.ok(
-      grants(role, "logs:PutLogEvents", (resource) => isGetAtt(resource, id.replace(/Function$/, "LogGroup"), "Arn")),
-      `IAM: ${roleId} must write logs to its own log group only`,
+      unexpected.length === 0 && missing.length === 0,
+      `IAM: ${roleId} allowed (action, resource) pairs differ from the documented matrix.\n  unexpected: ${JSON.stringify(unexpected)}\n  missing: ${JSON.stringify(missing)}`,
+    );
+
+    assert.deepEqual(
+      denies,
+      [
+        {
+          Effect: "Deny",
+          Action: ENI_DENY_ACTIONS,
+          Resource: ["*"],
+          Condition: {
+            ArnEquals: {
+              "lambda:SourceFunctionArn": { "Fn::Sub": `arn:\${AWS::Partition}:lambda:\${AWS::Region}:\${AWS::AccountId}:function:${functionName}` },
+            },
+          },
+        },
+      ],
+      `IAM: ${roleId} must have exactly one Deny of the network-interface actions for its own function's code (lambda:SourceFunctionArn)`,
     );
   }
-
-  // Only the sender reads the partner secret (the pinned action sets above), and only that secret.
-  assert.ok(
-    grants(resources(t).NotifySenderRole, "secretsmanager:GetSecretValue", (resource) => isRef(resource, "PartnerApiSecret")),
-    "IAM: the sender's secret read must be scoped to bx/partner-api",
-  );
 
   // A resource policy may name Principal "*" only to deny.
   for (const [id, resource] of Object.entries(resources(t))) {
@@ -440,7 +530,33 @@ test("reader: constructs outside the supported subset fail instead of being misr
 // ---------------------------------------------------------------------------------------------------------------------
 // The checks must fail on realistic regressions, not just pass on today's file.
 // ---------------------------------------------------------------------------------------------------------------------
+const policyStatements = (t, roleId) => t.Resources[roleId].Properties.Policies[0].PolicyDocument.Statement;
+const statementOf = (t, roleId, sid) => policyStatements(t, roleId).find((statement) => statement.Sid === sid);
+function removeStatement(t, roleId, sid) {
+  const statements = policyStatements(t, roleId);
+  statements.splice(statements.findIndex((statement) => statement.Sid === sid), 1);
+}
+
 const MUTATIONS = [
+  [
+    "H02: the intake mapping gains the partial batch response",
+    checkH02,
+    /H02.*only the bx-record-validator queue mapping.*IntakeSplitterFunction/,
+    (t) => (t.Resources.IntakeSplitterFunction.Properties.Events.IntakeQueueEvent.Properties.FunctionResponseTypes = ["ReportBatchItemFailures"]),
+  ],
+  [
+    "H02: the release mapping gains the partial batch response",
+    checkH02,
+    /H02.*only the bx-record-validator queue mapping.*ReleaseRouterFunction/,
+    (t) => (t.Resources.ReleaseRouterFunction.Properties.Events.ReleaseQueueEvent.Properties.FunctionResponseTypes = ["ReportBatchItemFailures"]),
+  ],
+  [
+    "H13: a function sets Architectures",
+    checkH13,
+    /H13.*Architectures/,
+    (t) => (t.Resources.StatusPublisherFunction.Properties.Architectures = ["arm64"]),
+  ],
+  ["H13: Globals sets Architectures", checkH13, /H13.*Architectures/, (t) => (t.Globals.Function.Architectures = ["arm64"])],
   ["H06: the on-failure destination is removed", checkH06, /H06/, (t) => delete t.Resources.NotifySenderFunction.Properties.EventInvokeConfig.DestinationConfig],
   ["H06: retries become 0", checkH06, /H06.*retry/, (t) => (t.Resources.NotifySenderFunction.Properties.EventInvokeConfig.MaximumRetryAttempts = 0)],
   [
@@ -474,7 +590,12 @@ const MUTATIONS = [
     /H09.*SubnetIds/,
     (t) => (t.Resources.StatusPublisherFunction.Properties.VpcConfig = { SubnetIds: ["subnet-0"], SecurityGroupIds: { Ref: "VpcSecurityGroupIds" } }),
   ],
-  ["H09: a role loses the VPC access policy", checkH09, /H09.*AWSLambdaVPCAccessExecutionRole/, (t) => (t.Resources.ReleaseRouterRole.Properties.ManagedPolicyArns = [])],
+  [
+    "H09: a role loses the network-interface permissions",
+    checkH09,
+    /H09.*ec2:/,
+    (t) => removeStatement(t, "ReleaseRouterRole", "ManageVpcNetworkInterfaces"),
+  ],
   ["H11: the global tracing setting is removed", checkH11, /H11.*Tracing/, (t) => delete t.Globals.Function.Tracing],
   ["H11: one function turns tracing off", checkH11, /H11.*ReleaseRouterFunction/, (t) => (t.Resources.ReleaseRouterFunction.Properties.Tracing = "PassThrough")],
   [
@@ -511,21 +632,126 @@ const MUTATIONS = [
   [
     "IAM: a statement is widened to every resource",
     checkIam,
-    /IAM.*Resource "\*"/,
-    (t) => (t.Resources.RecordValidatorRole.Properties.Policies[0].PolicyDocument.Statement.find((s) => s.Sid === "WriteRecords").Resource = "*"),
+    /IAM.*documented matrix[\s\S]*dynamodb:BatchWriteItem on \*/,
+    (t) => (statementOf(t, "RecordValidatorRole", "WriteRecords").Resource = "*"),
+  ],
+  [
+    "IAM: the validator's staged-object read is widened to every resource",
+    checkIam,
+    /IAM.*documented matrix[\s\S]*s3:GetObject on \*/,
+    (t) => (statementOf(t, "RecordValidatorRole", "ReadStagedParts").Resource = "*"),
+  ],
+  [
+    "IAM: the validator loses its staged-object read",
+    checkIam,
+    /IAM.*documented matrix[\s\S]*missing: \[[^\]]*s3:GetObject on Sub:\$\{StagedBucket\.Arn\}\/\*/,
+    (t) => removeStatement(t, "RecordValidatorRole", "ReadStagedParts"),
+  ],
+  [
+    "IAM: a queue grant points at another function's queue",
+    checkIam,
+    /IAM.*documented matrix[\s\S]*sqs:ReceiveMessage on GetAtt:ValidateQueue\.Arn/,
+    (t) => (statementOf(t, "ReleaseRouterRole", "PollReleaseQueue").Resource = { "Fn::GetAtt": ["ValidateQueue", "Arn"] }),
+  ],
+  [
+    "IAM: a table grant points at another table",
+    checkIam,
+    /IAM.*documented matrix[\s\S]*dynamodb:UpdateItem on GetAtt:RecordsTable\.Arn/,
+    (t) => (statementOf(t, "RecordValidatorRole", "UpdateBatchCountersAndStatus").Resource = { "Fn::GetAtt": ["RecordsTable", "Arn"] }),
+  ],
+  [
+    "IAM: a table grant is widened to every table",
+    checkIam,
+    /IAM.*documented matrix[\s\S]*table\/\*/,
+    (t) =>
+      (statementOf(t, "RecordValidatorRole", "WriteRecords").Resource = {
+        "Fn::Sub": "arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/*",
+      }),
+  ],
+  [
+    "IAM: a role writes logs to another function's log group",
+    checkIam,
+    /IAM.*documented matrix[\s\S]*logs:PutLogEvents on GetAtt:IntakeSplitterLogGroup\.Arn/,
+    (t) => (statementOf(t, "StatusPublisherRole", "WriteOwnLogs").Resource = { "Fn::GetAtt": ["IntakeSplitterLogGroup", "Arn"] }),
+  ],
+  [
+    "IAM: a role writes logs to every log group",
+    checkIam,
+    /IAM.*documented matrix[\s\S]*logs:PutLogEvents on \*/,
+    (t) => (statementOf(t, "NotifySenderRole", "WriteOwnLogs").Resource = "*"),
+  ],
+  [
+    "IAM: the network-interface grant is restricted to a named resource",
+    checkIam,
+    /IAM.*documented matrix[\s\S]*missing: \[[^\]]*ec2:CreateNetworkInterface on \*/,
+    (t) => (statementOf(t, "ReleaseRouterRole", "ManageVpcNetworkInterfaces").Resource = { "Fn::GetAtt": ["ReleaseQueue", "Arn"] }),
+  ],
+  [
+    "IAM: the managed VPC access policy is attached",
+    checkIam,
+    /IAM.*must not attach managed policies/,
+    (t) => (t.Resources.IntakeSplitterRole.Properties.ManagedPolicyArns = [{ "Fn::Sub": "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole" }]),
+  ],
+  [
+    "IAM: a broad managed policy is attached",
+    checkIam,
+    /IAM.*must not attach managed policies/,
+    (t) => (t.Resources.StatusReconcilerRole.Properties.ManagedPolicyArns = ["arn:aws:iam::aws:policy/AmazonS3FullAccess"]),
+  ],
+  [
+    "IAM: a second inline policy is added",
+    checkIam,
+    /IAM.*exactly one inline policy/,
+    (t) =>
+      t.Resources.StatusPublisherRole.Properties.Policies.push({
+        PolicyName: "extra",
+        PolicyDocument: { Version: "2012-10-17", Statement: [{ Effect: "Allow", Action: "sns:Publish", Resource: { Ref: "BatchStatusTopic" } }] },
+      }),
+  ],
+  [
+    "IAM: the explicit Deny is removed",
+    checkIam,
+    /IAM.*exactly one Deny/,
+    (t) => removeStatement(t, "NotifySenderRole", "DenyNetworkInterfaceActionsToFunctionCode"),
+  ],
+  [
+    "IAM: the explicit Deny names another function",
+    checkIam,
+    /IAM.*exactly one Deny/,
+    (t) =>
+      (statementOf(t, "ReleaseRouterRole", "DenyNetworkInterfaceActionsToFunctionCode").Condition.ArnEquals["lambda:SourceFunctionArn"] = {
+        "Fn::Sub": "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${NamePrefix}-notify-sender",
+      }),
+  ],
+  [
+    "IAM: the explicit Deny loses its function condition",
+    checkIam,
+    /IAM.*exactly one Deny/,
+    (t) => delete statementOf(t, "StatusReconcilerRole", "DenyNetworkInterfaceActionsToFunctionCode").Condition,
+  ],
+  [
+    "IAM: the explicit Deny covers fewer actions",
+    checkIam,
+    /IAM.*exactly one Deny/,
+    (t) => statementOf(t, "IntakeSplitterRole", "DenyNetworkInterfaceActionsToFunctionCode").Action.pop(),
+  ],
+  [
+    "IAM: the log group is not the function's own",
+    checkIam,
+    /IAM.*must be named \/aws\/lambda/,
+    (t) => (t.Resources.StatusPublisherLogGroup.Properties.LogGroupName = { "Fn::Sub": "/aws/lambda/${NamePrefix}-other" }),
   ],
   [
     "IAM: a role gains an action outside its documented set",
     checkIam,
-    /IAM.*documented least-privilege set/,
-    (t) =>
-      t.Resources.StatusPublisherRole.Properties.Policies[0].PolicyDocument.Statement.find((s) => s.Sid === "PublishStatusEvents").Action.push("sns:Subscribe"),
+    /IAM.*documented matrix[\s\S]*sns:Subscribe on Ref:BatchStatusTopic/,
+    (t) => statementOf(t, "StatusPublisherRole", "PublishStatusEvents").Action.push("sns:Subscribe"),
   ],
   ["IAM: two functions share a role", checkIam, /IAM/, (t) => (t.Resources.StatusReconcilerFunction.Properties.Role = { "Fn::GetAtt": ["NotifySenderRole", "Arn"] })],
   [
     "IAM: the secret read is opened to another role",
     checkIam,
-    /IAM.*documented least-privilege set/,
+    /IAM.*documented matrix[\s\S]*secretsmanager:GetSecretValue on Ref:PartnerApiSecret/,
     (t) => t.Resources.StatusReconcilerRole.Properties.Policies[0].PolicyDocument.Statement.push({ Effect: "Allow", Action: "secretsmanager:GetSecretValue", Resource: { Ref: "PartnerApiSecret" } }),
   ],
   [
