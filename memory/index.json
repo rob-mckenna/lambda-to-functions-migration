@@ -598,5 +598,15 @@
     "status": "active",
     "createdAt": "2026-12-17T20:54:07.614Z",
     "updatedAt": "2026-12-17T20:54:07.614Z"
+  },
+  {
+    "id": "e9325810-4110-49d9-8af1-615db4433690",
+    "class": "DECISION",
+    "loadGuidance": "ALWAYS",
+    "title": "Validator early finalization kept as documented legacy hazard",
+    "path": ".squad\\decisions\\inbox\\rob-mckenna-via-copilot-validator-early-finalization-kept-as-documented-legacy-hazard-e9325810.md",
+    "status": "active",
+    "createdAt": "2026-12-17T20:55:32.192Z",
+    "updatedAt": "2026-12-17T20:55:32.192Z"
   }
 ]
