@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Used in** | Module 1 (Discover), Module 7 (Scale to the estate), Module 8 (Bring your own Lambda) and the estate inventory tool (`tools/inventory/`) |
-| **Levels** | Baseline, Simple, Simple+, Medium, Complex |
+| **Levels** | Simple, Simple+, Medium, Complex |
 | **Verified on** | 2026-12-16 (every Azure and AWS statement links to its source in [Sources](#sources)) |
 | **Reference scores** | One worked example is below. The scores for the whole lab estate are in the facilitator reference inventory (`docs/facilitator/reference-inventory.md`), which is re-checked against the built functions before the estate is frozen |
 
@@ -212,15 +212,16 @@ The flag keeps the Trigger rating at 1 because the listener's own rewrite is one
 
 ## Work out the level
 
-1. **Level = the highest tier in any dimension.** All eight dimensions rated 0 → **Baseline (0)**. Highest tier 1 →
-   **Simple**. Highest tier 2 → **Simple+**. Highest tier 3 → **Medium**. Highest tier 4 → **Complex**.
+1. **Level = the highest tier in any dimension.** Highest tier 0 or 1 → **Simple**. Highest tier 2 →
+   **Simple+**. Highest tier 3 → **Medium**. Highest tier 4 → **Complex**.
 2. **Drivers = the number of dimensions rated 1 or more.** **Top = the number of dimensions rated at the level's
-   highest tier**, so a Baseline function has Top 0 and Drivers 0. Don't compare either count across levels, and never
-   use them to move a function to another level.
+   highest tier**. A function rated 0 in every dimension is still **Simple**, with Top 0 and Drivers 0. Don't compare
+   either count across levels, and never use them to move a function to another level.
 3. **Order within a level by Top, then Drivers, then the sum of the eight ratings, fewest first.** Top comes first
    because one more tier-3 dimension is a bigger change than several tier-1 rewrites. So a function with one tier-3
    dimension and four tier-1 dimensions comes before a function with two tier-3 dimensions. A Simple+ function with two
-   tier-2 dimensions comes after one with a single tier-2 dimension.
+   tier-2 dimensions comes after one with a single tier-2 dimension. So the all-zero Simple function sorts first
+   within Simple.
 4. **Anything the rubric doesn't cover** follows [scoring rule 3](#scoring-rules): rate it 3 and flag it for manual
    review.
 
@@ -250,7 +251,7 @@ facilitator reference inventory. This example is one Simple function from the es
 ## Using the score
 
 - **Module 1.** Score every function in the estate. The module gate checks that every function has a level.
-- **Module 7.** Start the waves with Baseline and Simple functions and order each wave with the
+- **Module 7.** Start the waves with Simple functions and order each wave with the
   [ordering rule](#work-out-the-level): fewest Top, then fewest drivers, then the lowest sum. Promote the first migrated
   function of each archetype to a golden function before the rest of its wave. The function you hand to Copilot
   cloud agent in this module is a Simple one that follows a golden function. Medium and Complex functions need their
