@@ -7,6 +7,7 @@ Repository checks and helper scripts, run locally and in CI.
 | `check-agnostic` | Fails on customer-specific or sensitive-looking content (email addresses, GUIDs, SharePoint and internal host names, AWS account IDs, ARNs, key and token patterns, and your private denylist) |
 | `build-participant-edition` | Builds a local bare Git repository for the participant edition, with a fresh deterministic history and release checks |
 | `docs-check.mjs` | Markdown lint and link checks (see [Documentation quality checks](#documentation-quality-checks)) |
+| `cfn-yaml-lib.mjs` | Dependency-free reader for the YAML subset used by `aws/template.yaml`, shared by the template assertion test |
 
 Other helpers are added here as CI needs them.
 
