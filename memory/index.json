@@ -518,5 +518,15 @@
     "status": "active",
     "createdAt": "2026-12-17T04:54:34.913Z",
     "updatedAt": "2026-12-17T04:54:34.913Z"
+  },
+  {
+    "id": "79d971da-2076-441c-acf4-6dbddd92e98b",
+    "class": "DECISION",
+    "loadGuidance": "ALWAYS",
+    "title": "#23 includes template-assertion test for H02/H06/H09/H11/H13",
+    "path": ".squad\\decisions\\inbox\\rob-mckenna-via-copilot-23-includes-template-assertion-test-for-h02-h06-h09-h11-h13-79d971da.md",
+    "status": "active",
+    "createdAt": "2026-12-17T06:46:54.061Z",
+    "updatedAt": "2026-12-17T06:46:54.061Z"
   }
 ]
