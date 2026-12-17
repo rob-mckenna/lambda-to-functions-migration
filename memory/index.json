@@ -628,5 +628,15 @@
     "status": "active",
     "createdAt": "2026-12-17T22:03:59.524Z",
     "updatedAt": "2026-12-17T22:03:59.524Z"
+  },
+  {
+    "id": "5780d54f-f225-4f9d-bf94-90d37e0e9697",
+    "class": "DECISION",
+    "loadGuidance": "ALWAYS",
+    "title": "#93 registry guard: registryHosts allowlist design",
+    "path": ".squad\\decisions\\inbox\\platform-engineer-93-registry-guard-registryhosts-allowlist-design-5780d54f.md",
+    "status": "active",
+    "createdAt": "2026-12-17T22:53:37.262Z",
+    "updatedAt": "2026-12-17T22:53:37.262Z"
   }
 ]
