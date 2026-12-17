@@ -608,5 +608,15 @@
     "status": "active",
     "createdAt": "2026-12-17T20:55:32.192Z",
     "updatedAt": "2026-12-17T20:55:32.192Z"
+  },
+  {
+    "id": "98e333d8-12d3-4e1c-b870-e98d3a304946",
+    "class": "DECISION",
+    "loadGuidance": "ALWAYS",
+    "title": "bx-notify-sender sets expiresAt at NOTIFIED",
+    "path": ".squad\\decisions\\inbox\\rob-mckenna-via-copilot-bx-notify-sender-sets-expiresat-at-notified-98e333d8.md",
+    "status": "active",
+    "createdAt": "2026-12-17T21:23:31.262Z",
+    "updatedAt": "2026-12-17T21:23:31.262Z"
   }
 ]
