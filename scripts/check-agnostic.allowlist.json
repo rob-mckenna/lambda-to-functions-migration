@@ -36,6 +36,27 @@
       "matchFlags": "i"
     }
   ],
+  "registryHosts": [
+    {
+      "id": "npmjs-lockfile-and-config",
+      "host": "registry.npmjs.org",
+      "scopes": ["lockfile", "config"],
+      "reason": "Neutral public npm registry: the reference host for every committed lockfile"
+    },
+    {
+      "id": "example-placeholder-hosts",
+      "host": "*.example.com",
+      "scopes": ["config"],
+      "reason": "Placeholder feed hosts in example npm configuration such as .npmrc.example"
+    },
+    {
+      "id": "microsoft-cfs-example-config",
+      "host": "packagefeedproxy.microsoft.io",
+      "scopes": ["config"],
+      "pathRegex": "(?:.*/)?\\.npmrc\\.(?:example|sample|template)",
+      "reason": "Approved default feed for Microsoft development environments; may be documented in example configuration only, never in a lockfile or a live committed .npmrc"
+    }
+  ],
   "builtInIds": [
     {
       "id": "f58310d9-a9f6-439a-9e8d-f62e7b41a168",

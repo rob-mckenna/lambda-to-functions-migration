@@ -14,6 +14,7 @@ export const REQUIRED_JOBS = [
   "markdown-lint",
   "link-check",
   "check-agnostic",
+  "npm-registry-hosts",
   "terraform",
   "devcontainer-changes",
   "devcontainer",

@@ -810,6 +810,164 @@ test('a reviewed binary pinned by path and sha256 passes; a changed one fails ag
   assert.deepEqual(hits(runCheck(dir, ['--allowlist', allow])), ['docs/figure.pdf:file [binary-file]', 'docs/other.pdf:file [binary-file]']);
 });
 
+const NPMJS = 'registry.npmjs.org';
+const CFS_HOST = 'packagefeedproxy.microsoft.io';
+const ARTIFACTS_HOST = 'pkgs.dev.azure.com';
+const ARTIFACTS_LEGACY_HOST = 'contoso.pkgs.visualstudio.com';
+const tarball = (host, name = 'pkg') => `https://${host}/${name}/-/${name}-1.0.0.tgz`;
+const lockfile = (packages) =>
+  `${JSON.stringify({ name: 'fixture', version: '0.0.0', lockfileVersion: 3, requires: true, packages: { '': { name: 'fixture', version: '0.0.0' }, ...packages } }, null, 2)}\n`;
+const withResolved = (resolved) => ({ version: '1.0.0', resolved });
+
+test('registry guard: a neutral lockfile passes, including file: and relative links', (t) => {
+  const dir = makeRepo(t, {
+    'app/package-lock.json': lockfile({
+      'node_modules/left': withResolved(tarball(NPMJS, 'left')),
+      'node_modules/@scope/right': withResolved(tarball(NPMJS, '@scope/right')),
+      'node_modules/local-a': { resolved: 'file:../support', link: true },
+      '../support': { version: '0.0.0' },
+      'node_modules/local-b': { resolved: '../other', link: true },
+    }),
+    'npm-shrinkwrap.json': lockfile({ 'node_modules/left': withResolved(tarball(NPMJS, 'left')) }),
+  });
+
+  const result = runCheck(dir);
+  assert.equal(result.status, 0, output(result));
+  assert.deepEqual(hits(result), []);
+});
+
+test('registry guard: CFS and Azure Artifacts hosts in a committed lockfile fail with file, package path and host', (t) => {
+  const dir = makeRepo(t, {
+    'app/package-lock.json': lockfile({
+      'node_modules/clean': withResolved(tarball(NPMJS, 'clean')),
+      'node_modules/via-cfs': withResolved(tarball(CFS_HOST, 'via-cfs')),
+      'node_modules/via-artifacts': withResolved(tarball(ARTIFACTS_HOST, 'via-artifacts')),
+      'node_modules/via-legacy': withResolved(tarball(ARTIFACTS_LEGACY_HOST, 'via-legacy')),
+    }),
+  });
+
+  const result = runCheck(dir);
+  assert.equal(result.status, 1, output(result));
+  assert.deepEqual(hits(result), [
+    `app/package-lock.json:node_modules/via-artifacts [registry-lockfile-host] resolved uses host ${ARTIFACTS_HOST}, which is not in the registry allowlist`,
+    `app/package-lock.json:node_modules/via-cfs [registry-lockfile-host] resolved uses host ${CFS_HOST}, which is not in the registry allowlist`,
+    `app/package-lock.json:node_modules/via-legacy [registry-lockfile-host] resolved uses host ${ARTIFACTS_LEGACY_HOST}, which is not in the registry allowlist`,
+  ]);
+});
+
+test('registry guard: look-alike, port, plain-text, credential and host-less resolved values fail; lockfile v1 nesting is walked', (t) => {
+  const lock = {
+    name: 'fixture',
+    lockfileVersion: 1,
+    requires: true,
+    dependencies: {
+      outer: {
+        version: '1.0.0',
+        resolved: tarball(NPMJS, 'outer'),
+        dependencies: {
+          lookalike: withResolved(tarball(`${NPMJS}.registry.example.net`, 'lookalike')),
+          ported: withResolved(`https://${NPMJS}:8443/ported/-/ported-1.0.0.tgz`),
+          plain: withResolved(`http://${NPMJS}/plain/-/plain-1.0.0.tgz`),
+          credentialed: withResolved(`https://user:secret-value@${NPMJS}/credentialed/-/credentialed-1.0.0.tgz`),
+          shorthand: withResolved('someone/repo'),
+          unauthorized: withResolved(tarball('registry.example.net', 'unauthorized')),
+        },
+      },
+    },
+  };
+  const dir = makeRepo(t, { 'package-lock.json': `${JSON.stringify(lock)}\n` });
+
+  const result = runCheck(dir);
+  assert.equal(result.status, 1, output(result));
+  const base = 'package-lock.json:node_modules/outer/node_modules';
+  assert.deepEqual(hits(result), [
+    'package-lock.json:1 [email-address]', // user:secret@host also looks like an email address to the generic rule
+    `${base}/credentialed [registry-lockfile-host] resolved embeds credentials in the URL (host ${NPMJS})`,
+    `${base}/lookalike [registry-lockfile-host] resolved uses host ${NPMJS}.registry.example.net, which is not in the registry allowlist`,
+    `${base}/plain [registry-lockfile-host] resolved uses host ${NPMJS} over plain text; use https`,
+    `${base}/ported [registry-lockfile-host] resolved uses host ${NPMJS}:8443, which is not in the registry allowlist`,
+    `${base}/shorthand [registry-lockfile-host] resolved is not a URL, so it cannot be matched to an authorized registry host`,
+    `${base}/unauthorized [registry-lockfile-host] resolved uses host registry.example.net, which is not in the registry allowlist`,
+  ]);
+  assert.ok(!output(result).includes('secret-value'));
+
+  write(dir, 'package-lock.json', '{ not json');
+  git(dir, 'add', '-A');
+  assert.deepEqual(hits(runCheck(dir)), ['package-lock.json:file [lockfile-unparseable]']);
+});
+
+test('registry guard: shipped config is checked; placeholder examples pass and a live .npmrc cannot name a private feed', (t) => {
+  const exampleConfig = fs.readFileSync(path.join(repoRoot, '.npmrc.example'), 'utf8');
+  const dir = makeRepo(t, {
+    '.npmrc.example': exampleConfig,
+    'tools/.npmrc.sample': `registry=https://${CFS_HOST}/npm/\n//${CFS_HOST}/npm/:_authToken=\${NPM_TOKEN}\n`,
+    'env/.npmrc': 'registry=${NPM_REGISTRY}\n; registry=https://registry.example.net/\nfetch-retries=1\n',
+    'good/.npmrc': `registry=https://${NPMJS}/\n@org:registry=https://${NPMJS}/\n`,
+    'bad/.npmrc': `# comment\nregistry=https://${CFS_HOST}/npm/\n@org:registry=https://registry.example.net/\n//${ARTIFACTS_HOST}/org/_packaging/feed/npm/registry/:_authToken=\${NPM_TOKEN}\n`,
+  });
+
+  const result = runCheck(dir);
+  assert.equal(result.status, 1, output(result));
+  assert.deepEqual(hits(result), [
+    `bad/.npmrc:2 [registry-config-host] registry uses host ${CFS_HOST}, which is not in the registry allowlist`,
+    'bad/.npmrc:3 [registry-config-host] registry uses host registry.example.net, which is not in the registry allowlist',
+    `bad/.npmrc:4 [registry-config-host] credential scope uses host ${ARTIFACTS_HOST}, which is not in the registry allowlist`,
+  ]);
+});
+
+test('registry guard: publishConfig with an unauthorized registry fails; the neutral registry and other fields pass', (t) => {
+  const manifest = (publishConfig) => `${JSON.stringify({ name: 'fixture', version: '0.0.0', publishConfig })}\n`;
+  const dir = makeRepo(t, {
+    'ok/package.json': manifest({ registry: `https://${NPMJS}/`, access: 'public' }),
+    'none/package.json': `${JSON.stringify({ name: 'fixture', version: '0.0.0' })}\n`,
+    'bad/package.json': manifest({ registry: 'https://registry.example.net/', '@org:registry': `https://${CFS_HOST}/npm/` }),
+  });
+
+  const result = runCheck(dir);
+  assert.equal(result.status, 1, output(result));
+  assert.deepEqual(hits(result), [
+    `bad/package.json:publishConfig.@org:registry [registry-config-host] registry uses host ${CFS_HOST}, which is not in the registry allowlist`,
+    'bad/package.json:publishConfig.registry [registry-config-host] registry uses host registry.example.net, which is not in the registry allowlist',
+  ]);
+});
+
+test('registry guard: the allowlist is fail-closed, validated, and extending it authorizes a reviewed host', (t) => {
+  const dir = makeRepo(t, { 'package-lock.json': lockfile({ 'node_modules/pkg': withResolved(tarball('registry.example.net', 'pkg')) }) });
+  const entry = { id: 'reviewed-mirror', host: 'registry.example.net', scopes: ['lockfile'], reason: 'synthetic reviewed mirror' };
+  const run = (registryHosts) => runCheck(dir, ['--allowlist', writeAllowlist(t, allowlistWith({ registryHosts }))]);
+
+  assert.equal(run([entry]).status, 0);
+  const missing = { ...realAllowlist() };
+  delete missing.registryHosts;
+  assert.deepEqual(hits(runCheck(dir, ['--allowlist', writeAllowlist(t, missing)])), [
+    'package-lock.json:node_modules/pkg [registry-lockfile-host] resolved uses host registry.example.net, which is not in the registry allowlist',
+  ]);
+
+  for (const invalid of [
+    [{ ...entry, host: '*.example.net' }],
+    [{ ...entry, host: 'https://registry.example.net/' }],
+    [{ ...entry, reason: ' ' }],
+    [{ ...entry, scopes: ['everything'] }],
+    [{ ...entry, extra: true }],
+    [entry, entry],
+  ]) {
+    const result = run(invalid);
+    assert.equal(result.status, 2, JSON.stringify(invalid));
+    assert.match(result.stderr, /registryHosts #\d/);
+  }
+  assert.equal(run('registry.example.net').status, 2);
+});
+
+test('registry guard: a denylisted host or package name is redacted from the output', (t) => {
+  const term = syntheticTerm();
+  const dir = makeRepo(t, { 'package-lock.json': lockfile({ [`node_modules/${term}-lib`]: withResolved(tarball(`feed-${term}.example.net`, 'lib')) }) });
+
+  const result = runCheck(dir, [], { LAB_DENYLIST: term });
+  assert.equal(result.status, 1, output(result));
+  assert.ok(!output(result).includes(term));
+  assert.ok(hits(result).some((line) => line.includes('[registry-lockfile-host]') && line.includes('[redacted-host]')));
+});
+
 test('usage and I/O errors exit 2', (t) => {
   const dir = makeRepo(t, { 'a.txt': 'fine\n' });
   assert.equal(runCheck(dir, ['--no-such-option']).status, 2);

@@ -4,9 +4,10 @@ Repository checks and helper scripts, run locally and in CI.
 
 | Script | Purpose |
 |---|---|
-| `check-agnostic` | Fails on customer-specific or sensitive-looking content (email addresses, GUIDs, SharePoint and internal host names, AWS account IDs, ARNs, key and token patterns, and your private denylist) |
+| `check-agnostic` | Fails on customer-specific or sensitive-looking content (email addresses, GUIDs, SharePoint and internal host names, AWS account IDs, ARNs, key and token patterns, and your private denylist) and on npm registry hosts in committed lockfiles and config that are not on its allowlist |
 | `build-participant-edition` | Builds a local bare Git repository for the participant edition, with a fresh deterministic history and release checks |
 | `docs-check.mjs` | Markdown lint and link checks (see [Documentation quality checks](#documentation-quality-checks)) |
+| `verify-npm-registry-hosts.cjs` | Runs `npm ci` on a project through a logging proxy and a local mirror and checks which hosts npm contacts: the configured registry, never `registry.npmjs.org`, and with `--contrast` that `replace-registry-host=never` goes to the lockfile host. CI runs it for each supported Node and npm |
 | `cfn-yaml-lib.mjs` | Dependency-free reader for the YAML subset used by `aws/template.yaml`, shared by the template assertion test |
 
 Other helpers are added here as CI needs them.
@@ -206,11 +207,35 @@ control characters such as U+001E and U+001F. Unexpected log output exits 2 rath
     that name still fail).
   - The all-zeros GUID, which `tests/hooks/deny-destructive.test.cjs` uses.
   - The Copilot noreply and `Copilot-Session` commit trailers (commit messages only).
+- `registryHosts`: the reviewable list of npm registry hosts that committed files may name (see
+  [Registry hosts](#registry-hosts)). Each entry has an `id`, a lower-case `host`, `scopes` (`lockfile`, `config` or
+  both) and a `reason`, plus an optional `pathRegex` (whole-path match) that limits where the host is allowed. A
+  `*.` prefix matches subdomains and is only accepted for `config`. A missing list authorizes nothing. Today it holds
+  `registry.npmjs.org` (lockfiles and config), `*.example.com` (placeholder feeds in example config) and the
+  Microsoft package feed proxy (example config files such as `.npmrc.example` only).
 - `builtInIds` (Q15): exactly the ten documented Azure built-in role and policy definition IDs, matched as exact
   full GUIDs in any file. The script hard-codes the approved ten (ID, name, kind and Microsoft Learn link), and the
   allowlist file must list exactly those. An added, removed, substituted or altered entry exits 2, so the file cannot
   extend the set. Changing the set needs a product-owner decision plus edits to the script, the file and the tests.
   Every other GUID still fails.
+
+### Registry hosts
+
+Committed lockfiles are portable: every `resolved` URL names `registry.npmjs.org`, and a private or corporate feed
+is set in local, uncommitted npm configuration (see `.npmrc.example`). The guard enforces that with the
+`registryHosts` allowlist. Findings carry the rule ID `registry-lockfile-host` or `registry-config-host`.
+
+- Lockfiles: every tracked `package-lock.json` and `npm-shrinkwrap.json`, in the `packages` and the legacy
+  `dependencies` layouts. A `resolved` value passes when it is a `file:` link, a `./` or `../` path, or an `https` URL
+  whose host (and port) is allowed for `lockfile`. Anything else fails: other hosts, look-alike hosts, other ports,
+  plain `http`, credentials in the URL, values with no host (for example `owner/repo`). An unparseable lockfile fails
+  as `lockfile-unparseable`.
+- Config: `.npmrc` and `.npmrc.*` (`registry`, `@scope:registry` and `//host/path/:` credential scopes), and
+  `publishConfig` registries in `package.json`. Values that are environment placeholders (`${NAME}`) cannot be
+  resolved and are skipped. Yarn and pnpm configuration and lockfiles are not scanned.
+- Output: `<file>:<package path or line> [<rule>] <what> uses host <host>, which is not in the registry allowlist`.
+  Only the host name is printed, never user info; a host or package name that contains a denylist term is replaced
+  by `[redacted-host]` or `[redacted-package]`.
 
 ### Stricter than guardrail 1
 

@@ -127,7 +127,8 @@ function printHelp() {
       'Usage: node scripts/check-agnostic [options] [path]',
       '',
       'Scans the files tracked by git (git ls-files; the directory tree outside a git repository),',
-      'optionally commit messages, for customer-specific or sensitive-looking content.',
+      'optionally commit messages, for customer-specific or sensitive-looking content, and checks the',
+      'registry hosts in committed lockfiles and package-manager config against the allowlist.',
       '',
       'Options:',
       '  --allowlist <path>       Allowlist JSON file (default: scripts/check-agnostic.allowlist.json)',
@@ -230,6 +231,9 @@ function splitLines(text) {
 const GUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const BUILT_IN_KEYS = new Set(['id', 'name', 'kind', 'source']);
 const ENTRY_KEYS = new Set(['id', 'description', 'ruleId', 'sourceKind', 'matchRegex', 'matchFlags', 'pathRegex', 'pathFlags', 'lineRegex', 'lineFlags']);
+const REGISTRY_ENTRY_KEYS = new Set(['id', 'host', 'scopes', 'pathRegex', 'pathFlags', 'reason']);
+const REGISTRY_SCOPES = ['lockfile', 'config'];
+const REGISTRY_HOST_PATTERN = /^(?:\*\.)?[a-z0-9-]{1,63}(?:\.[a-z0-9-]{1,63}){1,16}$/;
 
 // Every allowlist regex is implicitly a full match (^(?:...)$), so an entry can never be unanchored.
 function compileFullMatch(source, flags, where) {
@@ -316,7 +320,37 @@ function loadAllowlist(allowlistPath) {
     binaryFiles.set(item.path, item.sha256.toLowerCase());
   }
 
-  return { entries, builtInIds, binaryFiles };
+  // Registry hosts are fail-closed: without a "registryHosts" list no host is authorized.
+  const rawRegistryHosts = parsed.registryHosts === undefined ? [] : parsed.registryHosts;
+  if (!Array.isArray(rawRegistryHosts)) throw new Error('Allowlist "registryHosts" must be an array');
+  const registryIds = new Set();
+  const registryHosts = rawRegistryHosts.map((entry, index) => {
+    const where = `Allowlist registryHosts #${index + 1}`;
+    if (!entry || typeof entry !== 'object') throw new Error(`${where} must be an object`);
+    for (const key of Object.keys(entry)) {
+      if (!REGISTRY_ENTRY_KEYS.has(key)) throw new Error(`${where} has unknown key "${key}"`);
+    }
+    if (typeof entry.id !== 'string' || entry.id.length === 0 || registryIds.has(entry.id)) throw new Error(`${where} needs a unique "id"`);
+    registryIds.add(entry.id);
+    if (typeof entry.host !== 'string' || !REGISTRY_HOST_PATTERN.test(entry.host)) {
+      throw new Error(`${where} (${entry.id}) "host" must be a lower-case DNS name, optionally "*."-prefixed (no scheme, port or path)`);
+    }
+    if (!Array.isArray(entry.scopes) || entry.scopes.length === 0 || !entry.scopes.every((scope) => REGISTRY_SCOPES.includes(scope))) {
+      throw new Error(`${where} (${entry.id}) "scopes" must be a non-empty list of ${REGISTRY_SCOPES.map((scope) => `"${scope}"`).join(' and ')}`);
+    }
+    if (entry.host.startsWith('*.') && entry.scopes.includes('lockfile')) {
+      throw new Error(`${where} (${entry.id}) lockfile hosts must be exact names; wildcards are only allowed for "config"`);
+    }
+    if (typeof entry.reason !== 'string' || !entry.reason.trim()) throw new Error(`${where} (${entry.id}) needs a "reason"`);
+    return {
+      id: entry.id,
+      host: entry.host,
+      scopes: entry.scopes,
+      pathRegex: entry.pathRegex ? compileFullMatch(entry.pathRegex, entry.pathFlags, `${where} pathRegex`) : null,
+    };
+  });
+
+  return { entries, builtInIds, binaryFiles, registryHosts };
 }
 
 function isAllowed(finding, entries) {
@@ -497,6 +531,141 @@ function scanText(source, ctx) {
   return findings;
 }
 
+// ---------------------------------------------------------------------------------------------
+// Registry hosts: committed lockfiles and shipped package-manager configuration
+// ---------------------------------------------------------------------------------------------
+
+const LOCKFILE_NAMES = new Set(['package-lock.json', 'npm-shrinkwrap.json']);
+const PLAINTEXT_PROTOCOLS = new Set(['http:', 'git+http:', 'git:']);
+
+function registryHostAllowed(host, scope, relativePath, entries) {
+  return entries.some((entry) => {
+    if (!entry.scopes.includes(scope)) return false;
+    if (entry.pathRegex && !entry.pathRegex.test(relativePath)) return false;
+    return entry.host.startsWith('*.') ? host.endsWith(entry.host.slice(1)) : host === entry.host;
+  });
+}
+
+// Returns { local: true } for file: links and ./ or ../ paths, { problem } when no host can be determined,
+// otherwise { host, plaintext, credentials }. User info is never returned, so it can never be printed.
+function inspectRegistryUrl(raw, allowLocal) {
+  const value = raw.trim();
+  if (allowLocal && /^(?:file:|\.{1,2}[\\/])/i.test(value)) return { local: true };
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    return { problem: 'is not a URL' };
+  }
+  if (url.host === '') return { problem: 'has no host' };
+  return { host: url.host.toLowerCase(), plaintext: PLAINTEXT_PROTOCOLS.has(url.protocol), credentials: url.username !== '' || url.password !== '' };
+}
+
+function lockfileLocations(lock) {
+  const seen = new Set();
+  const found = [];
+  const add = (pkg, resolved) => {
+    const key = `${pkg}\0${typeof resolved === 'string' ? resolved : ''}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      found.push({ pkg, resolved });
+    }
+  };
+  for (const [key, entry] of Object.entries(lock.packages && typeof lock.packages === 'object' ? lock.packages : {})) {
+    if (entry && typeof entry === 'object' && entry.resolved !== undefined) add(key === '' ? '(root)' : key, entry.resolved);
+  }
+  const stack = lock.dependencies && typeof lock.dependencies === 'object' ? [{ deps: lock.dependencies, prefix: '' }] : [];
+  while (stack.length > 0) {
+    const { deps, prefix } = stack.pop();
+    for (const [name, entry] of Object.entries(deps)) {
+      if (!entry || typeof entry !== 'object') continue;
+      const pkg = `${prefix}node_modules/${name}`;
+      if (entry.resolved !== undefined) add(pkg, entry.resolved);
+      if (entry.dependencies && typeof entry.dependencies === 'object') stack.push({ deps: entry.dependencies, prefix: `${pkg}/` });
+    }
+  }
+  return found;
+}
+
+function scanRegistryHosts(source, ctx) {
+  const relativePath = source.sourceId;
+  const name = path.posix.basename(relativePath);
+  const isLockfile = LOCKFILE_NAMES.has(name);
+  const isNpmrc = name === '.npmrc' || name.startsWith('.npmrc.');
+  const isPackageJson = name === 'package.json';
+  if (!isLockfile && !isNpmrc && !isPackageJson) return [];
+
+  const findings = [];
+  const scope = isLockfile ? 'lockfile' : 'config';
+  const ruleId = isLockfile ? 'registry-lockfile-host' : 'registry-config-host';
+  const safe = (text, label) => (touchesDenylist(text, ctx.terms) ? `[redacted-${label}]` : text);
+  const report = (locator, detail) => findings.push(newFinding(source, ruleId, locator, { detail }));
+  const checkHost = (locator, subject, result) => {
+    if (result.problem) return report(locator, `${subject} ${result.problem}, so it cannot be matched to an authorized registry host`);
+    const shown = safe(result.host, 'host');
+    if (!registryHostAllowed(result.host, scope, relativePath, ctx.allowlist.registryHosts)) {
+      return report(locator, `${subject} uses host ${shown}, which is not in the registry allowlist`);
+    }
+    if (result.plaintext) return report(locator, `${subject} uses host ${shown} over plain text; use https`);
+    if (result.credentials) return report(locator, `${subject} embeds credentials in the URL (host ${shown})`);
+    return undefined;
+  };
+
+  if (isLockfile) {
+    let lock;
+    try {
+      lock = JSON.parse(source.text);
+    } catch {
+      return [newFinding(source, 'lockfile-unparseable', 'file', {})];
+    }
+    if (!lock || typeof lock !== 'object') return [newFinding(source, 'lockfile-unparseable', 'file', {})];
+    for (const { pkg, resolved } of lockfileLocations(lock)) {
+      const locator = safe(pkg, 'package');
+      if (typeof resolved !== 'string') {
+        report(locator, 'has a "resolved" value that is not a string');
+        continue;
+      }
+      const result = inspectRegistryUrl(resolved, true);
+      if (!result.local) checkHost(locator, 'resolved', result);
+    }
+    return findings;
+  }
+
+  if (isPackageJson) {
+    let manifest;
+    try {
+      manifest = JSON.parse(source.text);
+    } catch {
+      return [];
+    }
+    const publishConfig = manifest && typeof manifest.publishConfig === 'object' && manifest.publishConfig ? manifest.publishConfig : {};
+    for (const [key, value] of Object.entries(publishConfig)) {
+      if ((key === 'registry' || key.endsWith(':registry')) && typeof value === 'string' && value !== '' && !value.includes('${')) {
+        checkHost(`publishConfig.${safe(key, 'key')}`, 'registry', inspectRegistryUrl(value, false));
+      }
+    }
+    return findings;
+  }
+
+  splitLines(source.text).forEach((line, index) => {
+    const text = line.trim();
+    if (text === '' || text.startsWith('#') || text.startsWith(';')) return;
+    const eq = text.indexOf('=');
+    if (eq === -1) return;
+    const key = text.slice(0, eq).trim();
+    const value = text.slice(eq + 1).trim().replace(/^(["'])(.*)\1$/, '$2');
+    if (key.includes('${')) return;
+    if (key === 'registry' || key.endsWith(':registry')) {
+      if (value !== '' && !value.includes('${')) checkHost(index + 1, 'registry', inspectRegistryUrl(value, false));
+    } else if (key.startsWith('//')) {
+      // Credential scopes ("//host/path/:_authToken") name the host the credential is sent to.
+      const scoped = /^\/\/([^/\s]+)\//.exec(key);
+      if (scoped) checkHost(index + 1, 'credential scope', inspectRegistryUrl(`https://${scoped[1]}/`, false));
+    }
+  });
+  return findings;
+}
+
 const UTF8 = new TextDecoder('utf-8', { fatal: true });
 const UTF16LE = new TextDecoder('utf-16le', { fatal: true });
 
@@ -648,6 +817,7 @@ function scanFiles(root, listing, ctx, participantEdition) {
       continue;
     }
     findings.push(...scanText({ ...fileSource, text: decoded.text }, ctx));
+    findings.push(...scanRegistryHosts({ ...fileSource, text: decoded.text }, ctx));
   }
   return { findings, scanned };
 }
@@ -711,14 +881,16 @@ function summarize(findings, info) {
   const bySource = new Map();
   for (const finding of findings) {
     const key = `${finding.displayId}:${finding.locator}`;
-    if (!bySource.has(key)) bySource.set(key, new Set());
-    bySource.get(key).add(finding.ruleId);
+    if (!bySource.has(key)) bySource.set(key, { rules: new Set(), details: new Set() });
+    bySource.get(key).rules.add(finding.ruleId);
+    if (finding.detail) bySource.get(key).details.add(finding.detail);
   }
   lines.push(`check-agnostic: found ${findings.length} violation(s).`);
   for (const key of [...bySource.keys()].sort((a, b) => a.localeCompare(b))) {
-    lines.push(` - ${key} [${[...bySource.get(key)].sort().join(', ')}]`);
+    const { rules, details } = bySource.get(key);
+    lines.push(` - ${key} [${[...rules].sort().join(', ')}]${details.size > 0 ? ` ${[...details].sort().join('; ')}` : ''}`);
   }
-  lines.push('Note: denylist terms, matched text and denylisted paths are intentionally redacted from output.');
+  lines.push('Note: denylist terms, matched text and denylisted paths are intentionally redacted from output. Registry findings name the package path and host only.');
   return lines.join('\n') + '\n';
 }
 

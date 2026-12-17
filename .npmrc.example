@@ -1,7 +1,11 @@
 # Example npm configuration for an organisation's private package feed.
 #
-# Nothing in this repository requires the public npm registry. Point npm at the
-# feed your organisation approves (Azure Artifacts, Artifactory, Nexus, a
+# Committed lockfiles (package-lock.json) always name registry.npmjs.org, the neutral public registry. By default
+# (replace-registry-host=npmjs) npm sends those requests to the registry configured below instead, so the lockfile
+# stays portable and the private feed is set here, in local configuration. Never commit a private feed URL into a
+# lockfile or any other committed file: check-agnostic rejects registry hosts that are not on its allowlist.
+#
+# Point npm at the feed your organisation approves (Azure Artifacts, Artifactory, Nexus, a
 # proxy of the public registry, and so on).
 #
 # How to use this file
