@@ -4,6 +4,8 @@ import { RecorderViolation } from "./errors.mjs";
 //
 // The tests set every resource variable to an opaque value that never equals a logical name. The recorder maps each
 // value back to its logical name and fails on a value it can't map, so a function that hard-codes a name can't pass.
+// Index names are the exception: an index is part of its table's definition and the code names it literally, so the
+// literal name is accepted and an opaque alias stays optional.
 
 export const LOGICAL = Object.freeze({
   bucket: ["bx-landing", "bx-staged", "bx-releases"],
@@ -24,6 +26,8 @@ export const LOGICAL = Object.freeze({
 });
 
 export const KINDS = Object.freeze(Object.keys(LOGICAL));
+
+const LITERAL_KINDS = new Set(["index"]);
 
 // Key attributes of each table in the source estate; the golden file records an item's key, not its whole item.
 export const TABLE_KEYS = Object.freeze({
@@ -57,7 +61,7 @@ export class Estate {
     for (const logical of LOGICAL.table) {
       this.#add("table", logical, { name: `opaque-${logical}`, arn: `arn:aws:dynamodb:${region}:ACCOUNT_ID:table/opaque-${logical}` });
     }
-    for (const logical of LOGICAL.index) this.#add("index", logical, { name: `opaque-${logical}` });
+    for (const logical of LOGICAL.index) this.#add("index", logical, { name: logical });
     for (const logical of LOGICAL.secret) {
       const flat = logical.replace("/", "-");
       this.#add("secret", logical, {
@@ -79,7 +83,7 @@ export class Estate {
   // An extra opaque value for a resource, when a function's tests choose their own.
   alias(kind, logical, value) {
     if (!LOGICAL[kind]?.includes(logical)) throw new Error(`unknown ${kind} "${logical}"`);
-    if (LOGICAL[kind].includes(value)) throw new Error(`opaque ${kind} value "${value}" equals a logical name`);
+    if (LOGICAL[kind].includes(value) && !LITERAL_KINDS.has(kind)) throw new Error(`opaque ${kind} value "${value}" equals a logical name`);
     if (ACCOUNT_LIKE.test(value)) throw new Error(`opaque ${kind} value "${value}" contains a 12-digit number; use the ACCOUNT_ID placeholder`);
     this.#maps.get(kind).set(value, logical);
   }

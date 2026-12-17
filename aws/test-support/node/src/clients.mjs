@@ -174,9 +174,9 @@ export function buildClients(rec, options = {}) {
         const { name, input } = commandOf(command);
         if (name !== "PublishCommand") throw unsupported("SNS", name, ["PublishCommand"]);
         rec.estate.resolve("topic", input.TopicArn, "SNS Publish TopicArn");
-        const { eventType: fromAttribute, ...attributes } = stringAttributes(input.MessageAttributes, "SNS Publish");
-        const eventType = input.Subject ?? fromAttribute;
-        if (!eventType) throw new RecorderViolation("SNS Publish: the event type must be the Subject or an eventType message attribute");
+        const attributes = stringAttributes(input.MessageAttributes, "SNS Publish");
+        const eventType = input.Subject;
+        if (!eventType) throw new RecorderViolation("SNS Publish: the event type is the Subject; the publish has none");
         rec.emit({ kind: "event.publish", topic: "bx-batch-status", eventType, attributes, body: parseJsonObject(input.Message, "SNS Publish Message") });
         return { MessageId: rec.newId("message"), $metadata: { httpStatusCode: 200 } };
       }),

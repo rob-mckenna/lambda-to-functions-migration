@@ -1,10 +1,13 @@
 // Synthetic end-to-end runs of the reference functions, one builder per fixture. The fixtures in aws/test-support/fixtures
 // are the documents these produce; they show that the recorder's output meets the golden-file contract, and the Java
-// recorder's self-tests reproduce their sections. They are not the golden files in tests/golden (issue #30 captures those).
+// recorder's self-tests reproduce their sections. They are not the golden files in tests/golden, which the golden-file
+// capture produces from the real functions.
 
 import { generate } from "../../../../../data/generate.mjs";
 import { EffectsRecorder, InMemoryDynamo } from "../../src/index.mjs";
-import { NOW, createSender, environment, idempotencyKeyFor, reconciler, router, splitter } from "./reference-functions.mjs";
+import {
+  NOW, createNotifySenderHandler, createReconcilerHandler, createRouterHandler, createSplitterHandler, environment, idempotencyKeyFor,
+} from "./reference-functions.mjs";
 
 export const BATCH_ID = "BX-601104-v-0001";
 
@@ -17,6 +20,22 @@ export function newRecorder(scenario, options) {
     .literal("IDEMPOTENCY_KEY", idempotencyKeyFor(BATCH_ID, "partner-api"))
     .pattern("RECEIPT_ID", /rcpt-BX-\d+/);
   return { rec, env, clients: rec.clients() };
+}
+
+// The deps the functions take: the recorder's clients, a fixed clock, a sleep that doesn't wait and a fixed random.
+export function testDeps(clients, overrides = {}) {
+  return {
+    s3: clients.s3,
+    sqs: clients.sqs,
+    sns: clients.sns,
+    dynamo: clients.dynamoDocument,
+    lambda: clients.lambda,
+    secretsManager: clients.secretsManager,
+    now: () => new Date(NOW),
+    sleep: async () => {},
+    random: () => 0.5,
+    ...overrides,
+  };
 }
 
 export const batchFile = (records = 10) => generate({ seed: 42, records });
@@ -33,7 +52,8 @@ export function routerEvent() {
 
 export async function runSplitter(rec, clients, env, input, file) {
   clients.s3.seed("bx-landing", "incoming/BX-601104.dat", file);
-  return rec.invoke({ function: "bx-intake-splitter", input }, () => splitter({ s3: clients.s3, sqs: clients.sqs, dynamo: clients.dynamoDocument }, env, splitterEvent(rec.estate)));
+  const handler = createSplitterHandler(testDeps(clients), env);
+  return rec.invoke({ function: "bx-intake-splitter", input }, () => handler(splitterEvent(rec.estate), {}));
 }
 
 export async function malformedTrailer() {
@@ -49,9 +69,9 @@ export async function duplicateDelivery() {
   await runSplitter(rec, clients, env, "duplicate-delivery/bx-intake-splitter/01", file);
   await runSplitter(rec, clients, env, "duplicate-delivery/bx-intake-splitter/02", file);
   rec.dynamo.seed("bx-batches", [{ batchId: BATCH_ID, status: "VALIDATED", version: 3, updatedAt: "2026-12-16T22:00:00Z" }]);
-  const deps = { s3: clients.s3, dynamo: clients.dynamoDocument, lambda: clients.lambda };
-  await rec.invoke({ function: "bx-release-router", input: "duplicate-delivery/bx-release-router/01" }, () => router(deps, env, routerEvent()));
-  await rec.invoke({ function: "bx-release-router", input: "duplicate-delivery/bx-release-router/02" }, () => router(deps, env, routerEvent()));
+  const route = createRouterHandler(testDeps(clients), env);
+  await rec.invoke({ function: "bx-release-router", input: "duplicate-delivery/bx-release-router/01" }, () => route(routerEvent(), {}));
+  await rec.invoke({ function: "bx-release-router", input: "duplicate-delivery/bx-release-router/02" }, () => route(routerEvent(), {}));
   return { rec, document: rec.document({ complete: true }) };
 }
 
@@ -68,12 +88,13 @@ export async function stuckBatch() {
     { batchId: "BX-700004", status: "RECEIVED", version: 0, updatedAt: "2026-12-10T08:00:00Z" },
   ]);
   const partner = rec.partnerStub({ timeoutMs: 1000, script: ({ body }) => ({ status: 200, body: { receiptId: `rcpt-${body.batchId}` } }) });
-  const sender = createSender({ secretsManager: clients.secretsManager, fetch: partner }, env);
+  const sender = createNotifySenderHandler(testDeps(clients, { fetch: partner }), env);
   for (const id of ["BX-700001", "BX-700002"]) rec.tokens.literal("IDEMPOTENCY_KEY", idempotencyKeyFor(id, "partner-api"));
   rec.handoffs({ "bx-notify-sender": { inputs: ["stuck-batch/bx-notify-sender/01", "stuck-batch/bx-notify-sender/02"], handler: sender } });
+  const reconcile = createReconcilerHandler(testDeps(clients), env);
   const restore = rec.captureOutput();
   try {
-    await rec.invoke({ function: "bx-status-reconciler", input: "stuck-batch/bx-status-reconciler/01" }, () => reconciler({ dynamo: clients.dynamoDocument, lambda: clients.lambda }, env, {}));
+    await rec.invoke({ function: "bx-status-reconciler", input: "stuck-batch/bx-status-reconciler/01" }, () => reconcile({}, {}));
   } finally {
     restore();
   }

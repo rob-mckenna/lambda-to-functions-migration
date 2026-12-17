@@ -7,11 +7,57 @@ import { RecorderViolation } from "./errors.mjs";
 // script: a function ({ attempt, method, path, body }) => outcome, or an array of outcomes indexed by attempt (the last
 // one repeats). An outcome is `{ status, body? }` or `{ timeout: true }`.
 //
-// `timeoutMs` is what the function under test configured for its request. fetch exposes only an AbortSignal, whose
-// duration can't be read, so the test declares the value it expects the function to use, from the function's settings.
+// The timeout comes from the code under test. fetch exposes only an AbortSignal, whose duration can't be read, so
+// `trackSignalTimeouts` wraps AbortSignal.timeout while an invocation runs and remembers the duration of every signal
+// it creates. The stub reads the request's `init.signal` and fails a request with no signal, or with a signal that
+// wasn't made by AbortSignal.timeout (or AbortSignal.any over such signals) during the invocation.
+//
+// `timeoutMs` is optional: the value the test expects the function to use. A different value from the code is a violation.
 
-export function createPartnerFetch(rec, { script, timeoutMs, idempotencyHeader = "Idempotency-Key" }) {
-  if (!Number.isInteger(timeoutMs) || timeoutMs < 1) throw new Error("partnerStub needs the timeoutMs the function is configured with");
+const TIMEOUTS = new WeakMap();
+let tracking = null;
+
+// Wraps AbortSignal.timeout and AbortSignal.any until the returned function is called. Calls nest and may overlap
+// (interleaved invocations), so the originals come back when the last one releases.
+//
+// A signal made by AbortSignal.any aborts at the first of its inputs, so its timeout is the smallest timeout among the
+// inputs that have one. Inputs without a timeout (an AbortController the code aborts itself) add none. With no timed
+// input at all, the combined signal has no timeout, and the stub reports it.
+export function trackSignalTimeouts() {
+  if (!tracking) {
+    const original = { timeout: AbortSignal.timeout, any: AbortSignal.any };
+    AbortSignal.timeout = function timeout(ms) {
+      const signal = original.timeout.call(AbortSignal, ms);
+      TIMEOUTS.set(signal, ms);
+      return signal;
+    };
+    if (original.any) {
+      AbortSignal.any = function any(signals) {
+        const inputs = [...signals];
+        const combined = original.any.call(AbortSignal, inputs);
+        const timeouts = inputs.map((signal) => TIMEOUTS.get(signal)).filter((ms) => ms !== undefined);
+        if (timeouts.length > 0) TIMEOUTS.set(combined, Math.min(...timeouts));
+        return combined;
+      };
+    }
+    tracking = { original, holders: 0 };
+  }
+  tracking.holders += 1;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    tracking.holders -= 1;
+    if (tracking.holders === 0) {
+      AbortSignal.timeout = tracking.original.timeout;
+      if (tracking.original.any) AbortSignal.any = tracking.original.any;
+      tracking = null;
+    }
+  };
+}
+
+export function createPartnerFetch(rec, { script, timeoutMs: declared, idempotencyHeader = "Idempotency-Key" }) {
+  if (declared !== undefined && (!Number.isInteger(declared) || declared < 1)) throw new Error("partnerStub: timeoutMs, when given, is a positive integer");
   const outcomeOf = typeof script === "function" ? script : (call) => script[Math.min(call.attempt, script.length) - 1];
 
   return async function fetchStub(input, init = {}) {
@@ -20,6 +66,14 @@ export function createPartnerFetch(rec, { script, timeoutMs, idempotencyHeader =
     try {
       rec.estate.resolve("partner", url.origin, "HTTP request host");
       if (!["GET", "POST", "PUT"].includes(method)) throw new RecorderViolation(`HTTP ${method} isn't a recorded method (GET, POST, PUT)`);
+      if (!init.signal) throw new RecorderViolation(`HTTP ${method} ${url.pathname}: the request has no timeout; pass signal: AbortSignal.timeout(ms) (hazard H09)`);
+      const timeoutMs = TIMEOUTS.get(init.signal);
+      if (timeoutMs === undefined) {
+        throw new RecorderViolation(`HTTP ${method} ${url.pathname}: the request's signal has no timeout the recorder can read; create it with AbortSignal.timeout(ms) during the invocation (hazard H09)`);
+      }
+      if (declared !== undefined && declared !== timeoutMs) {
+        throw new RecorderViolation(`HTTP ${method} ${url.pathname}: the code sets a ${timeoutMs} ms timeout but the test declares ${declared} ms`);
+      }
       const headers = new Headers(init.headers);
       const path = `${url.pathname}${url.search}`;
       const attempt = rec.nextAttempt(method, path);

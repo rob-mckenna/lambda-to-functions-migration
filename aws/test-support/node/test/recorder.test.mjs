@@ -7,8 +7,8 @@ import {
   BatchWriteCommand, GetCommand, InvokeCommand, PublishCommand, PutCommand, PutItemCommand, PutObjectCommand,
   QueryCommand, ScanCommand, SendMessageBatchCommand, SendMessageCommand, UpdateCommand, UpdateItemCommand,
 } from "./support/commands.mjs";
-import { NOW, createSender, idempotencyKeyFor } from "./support/reference-functions.mjs";
-import { BATCH_ID, newRecorder } from "./support/scenarios.mjs";
+import { NOW, STATUS_INDEX, createNotifySenderHandler, idempotencyKeyFor } from "./support/reference-functions.mjs";
+import { BATCH_ID, newRecorder, testDeps } from "./support/scenarios.mjs";
 
 const SENDER = "bx-notify-sender";
 const PUBLISHER = { function: "bx-status-publisher", input: "ttl-purge/bx-status-publisher/01" };
@@ -18,8 +18,8 @@ const effectsOf = (doc, fn, index = 0) => doc.functions[fn].invocations[index].e
 
 async function runSender(scenario, script, input) {
   const { rec, env, clients } = newRecorder(scenario);
-  const sender = createSender({ secretsManager: clients.secretsManager, fetch: rec.partnerStub({ timeoutMs: 1000, script }) }, env);
-  const outcome = await rec.invoke({ function: SENDER, input }, () => sender(senderPayload())).then((value) => ({ value }), (error) => ({ error }));
+  const sender = createNotifySenderHandler(testDeps(clients, { fetch: rec.partnerStub({ timeoutMs: 1000, script }) }), env);
+  const outcome = await rec.invoke({ function: SENDER, input }, () => sender(senderPayload(), {})).then((value) => ({ value }), (error) => ({ error }));
   return { rec, ...outcome };
 }
 
@@ -44,12 +44,90 @@ test("partner timeout then success: attempt 2 is the response", async () => {
   assert.deepEqual(invocation.effects.slice(1).map((c) => [c.attempt, c.outcome]), [[1, { type: "timeout" }], [2, { type: "response", status: 200 }]]);
 });
 
-test("the partner stub needs a declared timeout, a mapped host and a script outcome", async () => {
+test("the partner stub refuses a host the estate doesn't map", async () => {
   const { rec } = newRecorder("partner-timeout");
-  assert.throws(() => rec.partnerStub({ script: [] }), /timeoutMs/);
-  const stub = rec.partnerStub({ timeoutMs: 500, script: [{ status: 200 }] });
-  await assert.rejects(rec.invoke({ function: SENDER, input: "partner-timeout/bx-notify-sender/01" }, () => stub("https://partner-api.contoso.example/notify", { method: "POST", body: "{}" })), RecorderViolation);
+  const stub = rec.partnerStub({ script: [{ status: 200 }] });
+  await assert.rejects(rec.invoke({ function: SENDER, input: "partner-timeout/bx-notify-sender/01" }, () => stub("https://partner-api.contoso.example/notify", { method: "POST", body: "{}", signal: AbortSignal.timeout(500) })), RecorderViolation);
   assert.match(rec.violations[0], /can't map/);
+  assert.throws(() => rec.partnerStub({ timeoutMs: 0, script: [] }), /positive integer/);
+});
+
+function partnerCall(makeSignal, options = {}) {
+  const { rec } = newRecorder("partner-timeout");
+  const stub = rec.partnerStub({ script: [{ status: 200 }], ...options });
+  const run = rec.invoke({ function: SENDER, input: "partner-timeout/bx-notify-sender/01" }, async () => {
+    await stub(`${rec.estate.url("partner", "partner-api")}/notify`, { method: "POST", body: "{}", signal: makeSignal() });
+  });
+  return { rec, run };
+}
+
+test("the partner timeout is the one the code set on its request, read from the signal", async () => {
+  const { rec, run } = await partnerCall(() => AbortSignal.timeout(2500));
+  await run;
+  assert.equal(effectsOf(rec.document(), SENDER)[0].timeoutMs, 2500);
+  const matching = await partnerCall(() => AbortSignal.timeout(2500), { timeoutMs: 2500 });
+  await matching.run;
+  assert.equal(matching.rec.violations.length, 0);
+});
+
+test("a partner request with no signal has no timeout: a violation (H09)", async () => {
+  const { rec, run } = await partnerCall(() => undefined, { timeoutMs: 1000 });
+  await assert.rejects(run, /no timeout/);
+  assert.match(rec.violations[0], /no timeout/);
+  assert.throws(() => rec.document(), RecorderViolation);
+});
+
+test("a timeout that differs from the one the test declares is a violation", async () => {
+  const { rec, run } = await partnerCall(() => AbortSignal.timeout(5000), { timeoutMs: 1000 });
+  await assert.rejects(run, /sets a 5000 ms timeout but the test declares 1000 ms/);
+  assert.equal(rec.violations.length, 1);
+});
+
+test("a signal whose timeout can't be read is a violation: a manual abort, or a signal made outside the invocation", async () => {
+  const manual = await partnerCall(() => {
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), 1000).unref();
+    return controller.signal;
+  });
+  await assert.rejects(manual.run, /no timeout the recorder can read/);
+  const early = AbortSignal.timeout(1000);
+  const outside = await partnerCall(() => early);
+  await assert.rejects(outside.run, /no timeout the recorder can read/);
+});
+
+test("AbortSignal.any: the timeout is the smallest among the timed inputs; no timed input is a violation", async () => {
+  const combined = await partnerCall(() => AbortSignal.any([AbortSignal.timeout(3000), new AbortController().signal, AbortSignal.timeout(800)]));
+  await combined.run;
+  assert.equal(effectsOf(combined.rec.document(), SENDER)[0].timeoutMs, 800);
+  const untimed = await partnerCall(() => AbortSignal.any([new AbortController().signal]));
+  await assert.rejects(untimed.run, /no timeout the recorder can read/);
+});
+
+test("the original AbortSignal.timeout and AbortSignal.any are back after an invocation, even one that throws", async () => {
+  const { timeout, any } = AbortSignal;
+  const { rec } = newRecorder("partner-timeout");
+  let inside;
+  await assert.rejects(rec.invoke({ function: SENDER, input: "partner-timeout/bx-notify-sender/01" }, async () => {
+    inside = AbortSignal.timeout;
+    throw new Error("boom");
+  }), /boom/);
+  assert.notEqual(inside, timeout, "wrapped while the function runs");
+  assert.equal(AbortSignal.timeout, timeout);
+  assert.equal(AbortSignal.any, any);
+});
+
+test("a new createHandler call is a cold start: the secret is read once per instance, not once per invocation", async () => {
+  const secretReads = (rec) => rec.document().functions[SENDER].invocations.map((i) => i.effects.filter((e) => e.kind === "secret.read").length);
+  const ok = (rec) => rec.partnerStub({ script: [{ status: 200, body: { receiptId: "rcpt-BX-1" } }] });
+  const first = newRecorder("partner-timeout");
+  const warm = createNotifySenderHandler(testDeps(first.clients, { fetch: ok(first.rec) }), first.env);
+  await first.rec.invoke({ function: SENDER, input: "partner-timeout/bx-notify-sender/01" }, () => warm(senderPayload(), {}));
+  await first.rec.invoke({ function: SENDER, input: "partner-timeout/bx-notify-sender/02" }, () => warm(senderPayload(), {}));
+  assert.deepEqual(secretReads(first.rec), [1, 0]);
+  const second = newRecorder("partner-timeout");
+  const cold = createNotifySenderHandler(testDeps(second.clients, { fetch: ok(second.rec) }), second.env);
+  await second.rec.invoke({ function: SENDER, input: "partner-timeout/bx-notify-sender/01" }, () => cold(senderPayload(), {}));
+  assert.deepEqual(secretReads(second.rec), [1]);
 });
 
 test("concurrent last part: interleaved invocations on one double, emission order kept", async () => {
@@ -88,6 +166,40 @@ test("concurrent last part: interleaved invocations on one double, emission orde
   assert.equal(rec.dynamo.get("bx-batches", { batchId: BATCH_ID }).partsValidated, 3);
 });
 
+test("batch write: separate parts of one batch in one invocation are separate effects, retries stay with their own call", async () => {
+  const scenario = "concurrent-last-part";
+  const dynamo = new InMemoryDynamo().leaveUnprocessed("bx-records", [1, 0, 0]);
+  const { rec, clients } = newRecorder(scenario, { dynamo });
+  const table = rec.estate.name("table", "bx-records");
+  const put = (recordIds) => recordIds.map((recordId) => ({ PutRequest: { Item: { batchId: BATCH_ID, recordId, status: "VALID" } } }));
+  const write = (request) => clients.dynamoDocument.send(new BatchWriteCommand({ RequestItems: { [table]: request } }));
+  await rec.invoke(validator(scenario), async () => {
+    const first = await write(put(["r1", "r2"]));
+    await write(put(["r3", "r4", "r5"]));
+    await write(Object.values(first.UnprocessedItems).flat());
+  });
+  const writes = effectsOf(rec.document(), "bx-record-validator");
+  assert.equal(writes.length, 2);
+  assert.deepEqual(writes.map((w) => [w.operation, w.key]), [["batch-put", { batchId: "<BATCH_ID:1>" }], ["batch-put", { batchId: "<BATCH_ID:1>" }]]);
+  assert.deepEqual(writes.map((w) => w.items.map((i) => i.recordId)), [["r1", "r2"], ["r3", "r4", "r5"]]);
+  assert.deepEqual(writes.map((w) => w.unprocessedRetryRounds), [1, undefined]);
+});
+
+test("batch write: one call over two partition keys, and a retry that mixes new items, are refused", async () => {
+  const scenario = "concurrent-last-part";
+  const mixed = async (second) => {
+    const { rec, clients } = newRecorder(scenario, { dynamo: new InMemoryDynamo().leaveUnprocessed("bx-records", [1]) });
+    const table = rec.estate.name("table", "bx-records");
+    const put = (batchId, recordId) => ({ PutRequest: { Item: { batchId, recordId } } });
+    return assert.rejects(rec.invoke(validator(scenario), async () => {
+      await clients.dynamoDocument.send(new BatchWriteCommand({ RequestItems: { [table]: [put("BX-1", "r1"), put("BX-1", "r2")] } }));
+      await clients.dynamoDocument.send(new BatchWriteCommand({ RequestItems: { [table]: second(put) } }));
+    }), RecorderViolation);
+  };
+  await mixed((put) => [put("BX-1", "r2"), put("BX-2", "r9")]);
+  await mixed((put) => [put("BX-1", "r2"), put("BX-1", "r9")]);
+});
+
 test("batch write: unprocessed items are retried and counted, items sorted by recordId", async () => {
   const scenario = "concurrent-last-part";
   const dynamo = new InMemoryDynamo().leaveUnprocessed("bx-records", [2, 1]);
@@ -121,11 +233,11 @@ test("the document and native clients record the same effects", async () => {
       if (flavour === "document") {
         await clients.dynamoDocument.send(new PutCommand({ TableName: env.BATCHES_TABLE, Item: { batchId: BATCH_ID, status: "RECEIVED", version: 0, updatedAt: NOW }, ConditionExpression: "attribute_not_exists(batchId)" }));
         await clients.dynamoDocument.send(new UpdateCommand({ TableName: env.BATCHES_TABLE, Key: { batchId: BATCH_ID }, UpdateExpression: "SET #s = :s, version = version + :one", ConditionExpression: "version = :v", ExpressionAttributeNames: { "#s": "status" }, ExpressionAttributeValues: { ":s": "VALIDATED", ":one": 1, ":v": 0 } }));
-        await clients.dynamoDocument.send(new QueryCommand({ TableName: env.BATCHES_TABLE, IndexName: env.STATUS_INDEX, KeyConditionExpression: "#s = :s", ExpressionAttributeNames: { "#s": "status" }, ExpressionAttributeValues: { ":s": "VALIDATED" } }));
+        await clients.dynamoDocument.send(new QueryCommand({ TableName: env.BATCHES_TABLE, IndexName: STATUS_INDEX, KeyConditionExpression: "#s = :s", ExpressionAttributeNames: { "#s": "status" }, ExpressionAttributeValues: { ":s": "VALIDATED" } }));
       } else {
         await clients.dynamoNative.send(new PutItemCommand({ TableName: env.BATCHES_TABLE, Item: { batchId: { S: BATCH_ID }, status: { S: "RECEIVED" }, version: { N: "0" }, updatedAt: { S: NOW } }, ConditionExpression: "attribute_not_exists(batchId)" }));
         await clients.dynamoNative.send(new UpdateItemCommand({ TableName: env.BATCHES_TABLE, Key: { batchId: { S: BATCH_ID } }, UpdateExpression: "SET #s = :s, version = version + :one", ConditionExpression: "version = :v", ExpressionAttributeNames: { "#s": "status" }, ExpressionAttributeValues: { ":s": { S: "VALIDATED" }, ":one": { N: "1" }, ":v": { N: "0" } } }));
-        const page = await clients.dynamoNative.send(new QueryCommand({ TableName: env.BATCHES_TABLE, IndexName: env.STATUS_INDEX, KeyConditionExpression: "#s = :s", ExpressionAttributeNames: { "#s": "status" }, ExpressionAttributeValues: { ":s": { S: "VALIDATED" } } }));
+        const page = await clients.dynamoNative.send(new QueryCommand({ TableName: env.BATCHES_TABLE, IndexName: STATUS_INDEX, KeyConditionExpression: "#s = :s", ExpressionAttributeNames: { "#s": "status" }, ExpressionAttributeValues: { ":s": { S: "VALIDATED" } } }));
         assert.equal(page.Items[0].batchId.S, BATCH_ID);
       }
     });
@@ -166,7 +278,7 @@ test("an asynchronous hand-off is recorded and kept for the test to run", async 
   assert.deepEqual([handoff.mode, handoff.target, handoff.payload.batchId], ["async", SENDER, "<BATCH_ID:1>"]);
 });
 
-test("S3, SQS and SNS effects: CRLF digest, batch entries, event type from Subject or attribute", async () => {
+test("S3, SQS and SNS effects: CRLF digest, batch entries, event type from the Subject only", async () => {
   const { rec, env, clients } = newRecorder("ttl-purge");
   const queue = env.VALIDATE_QUEUE_URL;
   await rec.invoke({ function: "bx-status-publisher", input: "ttl-purge/bx-status-publisher/01" }, async () => {
@@ -174,14 +286,20 @@ test("S3, SQS and SNS effects: CRLF digest, batch entries, event type from Subje
     await clients.sqs.send(new SendMessageBatchCommand({ QueueUrl: queue, Entries: [{ Id: "1", MessageBody: '{"n":1}' }, { Id: "2", MessageBody: '{"n":2}', MessageAttributes: { kind: { DataType: "String", StringValue: "x" } } }] }));
     const topic = rec.estate.arn("topic", "bx-batch-status");
     await clients.sns.send(new PublishCommand({ TopicArn: topic, Subject: "BatchValidated", Message: '{"batchId":"BX-1"}', MessageAttributes: { status: { DataType: "String", StringValue: "VALIDATED" } } }));
-    await clients.sns.send(new PublishCommand({ TopicArn: topic, Message: '{"batchId":"BX-2"}', MessageAttributes: { eventType: { DataType: "String", StringValue: "BatchRejected" }, status: { DataType: "String", StringValue: "REJECTED" } } }));
+    await clients.sns.send(new PublishCommand({ TopicArn: topic, Subject: "BatchRejected", Message: '{"batchId":"BX-2"}', MessageAttributes: { eventType: { DataType: "String", StringValue: "Other" }, status: { DataType: "String", StringValue: "REJECTED" } } }));
   });
   const effects = effectsOf(rec.document(), "bx-status-publisher");
   const put = effects.find((e) => e.kind === "object.put");
   assert.deepEqual(put.content, { byteLength: 4, lineCount: 2, sha256: createHash("sha256").update("a\nb\n").digest("hex") });
   assert.equal(put.store, "bx-staged");
   assert.deepEqual(effects.filter((e) => e.kind === "message.send").map((e) => [e.queue, e.attributes]), [["bx-validate", undefined], ["bx-validate", { kind: "x" }]]);
-  assert.deepEqual(effects.filter((e) => e.kind === "event.publish").map((e) => [e.eventType, e.attributes]).sort(), [["BatchRejected", { status: "REJECTED" }], ["BatchValidated", { status: "VALIDATED" }]]);
+  assert.deepEqual(effects.filter((e) => e.kind === "event.publish").map((e) => [e.eventType, e.attributes]).sort(), [["BatchRejected", { eventType: "Other", status: "REJECTED" }], ["BatchValidated", { status: "VALIDATED" }]]);
+});
+
+test("an eventType message attribute is no substitute for the Subject", async () => {
+  const { rec, clients } = newRecorder("ttl-purge");
+  const publish = () => clients.sns.send(new PublishCommand({ TopicArn: rec.estate.arn("topic", "bx-batch-status"), Message: "{}", MessageAttributes: { eventType: { DataType: "String", StringValue: "BatchRejected" } } }));
+  await assert.rejects(rec.invoke(PUBLISHER, publish), /event type is the Subject/);
 });
 
 test("a function that hard-codes a logical name fails even when it swallows the error (H10)", async () => {
@@ -197,10 +315,22 @@ test("a function that hard-codes a logical name fails even when it swallows the 
   assert.throws(() => rec.document(), /1 violation/);
 });
 
+test("index names are literal; table names still must not be (H10)", async () => {
+  const { rec, env, clients } = newRecorder("stuck-batch");
+  const query = (extra) => clients.dynamoDocument.send(new QueryCommand({ TableName: env.BATCHES_TABLE, IndexName: STATUS_INDEX, KeyConditionExpression: "#s = :s", ExpressionAttributeNames: { "#s": "status" }, ExpressionAttributeValues: { ":s": "RELEASED" }, ...extra }));
+  await rec.invoke({ function: "bx-status-reconciler", input: "stuck-batch/bx-status-reconciler/01" }, () => query());
+  assert.equal(STATUS_INDEX, "status-index");
+  assert.equal(rec.violations.length, 0);
+
+  const bad = newRecorder("stuck-batch");
+  const literalTable = () => bad.clients.dynamoDocument.send(new QueryCommand({ TableName: "bx-batches", IndexName: STATUS_INDEX, KeyConditionExpression: "#s = :s", ExpressionAttributeNames: { "#s": "status" }, ExpressionAttributeValues: { ":s": "RELEASED" } }));
+  await assert.rejects(bad.rec.invoke({ function: "bx-status-reconciler", input: "stuck-batch/bx-status-reconciler/01" }, literalTable), /logical table name/);
+});
+
 test("anything the recorder can't record is refused", async () => {
   const cases = {
     "an unsupported command": (c, env) => c.dynamoDocument.send(new ScanCommand({ TableName: env.BATCHES_TABLE })),
-    "a FilterExpression": (c, env) => c.dynamoDocument.send(new QueryCommand({ TableName: env.BATCHES_TABLE, IndexName: env.STATUS_INDEX, KeyConditionExpression: "#s = :s", FilterExpression: "version > :v", ExpressionAttributeNames: { "#s": "status" }, ExpressionAttributeValues: { ":s": "A", ":v": 1 } })),
+    "a FilterExpression": (c, env) => c.dynamoDocument.send(new QueryCommand({ TableName: env.BATCHES_TABLE, IndexName: STATUS_INDEX, KeyConditionExpression: "#s = :s", FilterExpression: "version > :v", ExpressionAttributeNames: { "#s": "status" }, ExpressionAttributeValues: { ":s": "A", ":v": 1 } })),
     "a SQS body that isn't JSON": (c, env) => c.sqs.send(new SendMessageCommand({ QueueUrl: env.VALIDATE_QUEUE_URL, MessageBody: "plain text" })),
     "an unknown hand-off target": (c) => c.lambda.send(new InvokeCommand({ FunctionName: "opaque-bx-other", InvocationType: "Event", Payload: "{}" })),
     "a SNS publish without an event type": (c, env, rec) => c.sns.send(new PublishCommand({ TopicArn: rec.estate.arn("topic", "bx-batch-status"), Message: "{}" })),
@@ -221,7 +351,7 @@ test("a query that isn't followed to its last page is a violation", async () => 
   const dynamo = new InMemoryDynamo({ pageSize: 1 });
   const { rec, env, clients } = newRecorder("stuck-batch", { dynamo });
   dynamo.seed("bx-batches", [{ batchId: "BX-1", status: "RELEASED", updatedAt: "a" }, { batchId: "BX-2", status: "RELEASED", updatedAt: "b" }]);
-  const query = (startKey) => clients.dynamoDocument.send(new QueryCommand({ TableName: env.BATCHES_TABLE, IndexName: env.STATUS_INDEX, KeyConditionExpression: "#s = :s", ExpressionAttributeNames: { "#s": "status" }, ExpressionAttributeValues: { ":s": "RELEASED" }, ExclusiveStartKey: startKey }));
+  const query = (startKey) => clients.dynamoDocument.send(new QueryCommand({ TableName: env.BATCHES_TABLE, IndexName: STATUS_INDEX, KeyConditionExpression: "#s = :s", ExpressionAttributeNames: { "#s": "status" }, ExpressionAttributeValues: { ":s": "RELEASED" }, ExclusiveStartKey: startKey }));
   await assert.rejects(rec.invoke({ function: "bx-status-reconciler", input: "stuck-batch/bx-status-reconciler/01" }, () => query()), /wasn't followed to its last page/);
 });
 

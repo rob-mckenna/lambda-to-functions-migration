@@ -9,7 +9,7 @@ import { InMemoryDynamo } from "./dynamodb.mjs";
 import { RecorderViolation } from "./errors.mjs";
 import { effectsOfLine, METRIC_POLICY } from "./logs.mjs";
 import { Estate, TABLE_KEYS } from "./names.mjs";
-import { createPartnerFetch } from "./partner.mjs";
+import { createPartnerFetch, trackSignalTimeouts } from "./partner.mjs";
 import { Numberer, Tokenizer, reduceMarks } from "./tokens.mjs";
 
 const ERROR_TYPES = ["PartnerTimeout", "PartnerError", "Unexpected"];
@@ -147,30 +147,34 @@ export class EffectsRecorder {
     ctx.effects.push(effect);
   }
 
+  // One BatchWriteItem call is one `batch-put` effect. A call made only of items that an earlier call left unprocessed
+  // is a retry round of that call's effect and adds to it, so separate parts of a batch stay separate effects.
   noteBatch(table, requested, processed, left) {
     const ctx = this.#current("a batch write");
-    const keyAttrs = TABLE_KEYS[table];
-    const partition = keyAttrs[0];
-    const pending = (ctx.pending.get(table) ?? new Set());
+    if (requested.length === 0) return;
+    const partition = TABLE_KEYS[table][0];
+    const partitions = new Set(requested.map((item) => canonicalString(item[partition])));
+    if (partitions.size > 1) {
+      throw new RecorderViolation(`DynamoDB BatchWriteItem on ${table}: one call writes items of ${partitions.size} ${partition} values; the golden file records a batch put under one ${partition}`);
+    }
+    const pending = ctx.pending.get(table) ?? new Map();
     ctx.pending.set(table, pending);
-    const isRetry = requested.length > 0 && requested.every((item) => pending.has(canonicalString(item)));
-    for (const item of requested) {
-      const group = `${table}\n${canonicalString(item[partition])}`;
-      if (!ctx.batches.has(group)) {
-        const effect = { kind: "item.write", table, operation: "batch-put", key: { [partition]: item[partition] }, outcome: "applied", items: [], unprocessedRetryRounds: 0 };
-        ctx.batches.set(group, effect);
-        ctx.effects.push(effect);
-      }
+    const owners = new Set(requested.map((item) => pending.get(canonicalString(item))).filter(Boolean));
+    let effect;
+    if (owners.size === 0) {
+      effect = { kind: "item.write", table, operation: "batch-put", key: { [partition]: requested[0][partition] }, outcome: "applied", items: [], unprocessedRetryRounds: 0 };
+      ctx.effects.push(effect);
+    } else if (owners.size === 1 && requested.every((item) => pending.has(canonicalString(item)))) {
+      [effect] = owners;
+      effect.unprocessedRetryRounds += 1;
+    } else {
+      throw new RecorderViolation(`DynamoDB BatchWriteItem on ${table}: a retry must resend only the unprocessed items of one earlier call`);
     }
     for (const item of processed) {
-      const effect = ctx.batches.get(`${table}\n${canonicalString(item[partition])}`);
       effect.items.push(item);
       pending.delete(canonicalString(item));
     }
-    for (const item of left) pending.add(canonicalString(item));
-    if (isRetry) {
-      for (const group of new Set(requested.map((item) => `${table}\n${canonicalString(item[partition])}`))) ctx.batches.get(group).unprocessedRetryRounds += 1;
-    }
+    for (const item of left) pending.set(canonicalString(item), effect);
   }
 
   noteQuery({ table, index, key, startKey, items, lastKey }) {
@@ -251,15 +255,18 @@ export class EffectsRecorder {
     if (typeof input !== "string" || !input.startsWith(`${this.scenario}/${fn}/`)) fail(`input id ${JSON.stringify(input)} must start with ${this.scenario}/${fn}/`);
     if (this.#invocations.some((i) => i.fn === fn && i.input === input)) fail(`${input} was already recorded`);
 
-    const ctx = { fn, input, effects: [], violations: [], attempts: new Map(), pending: new Map(), batches: new Map(), openQueries: new Map() };
+    const ctx = { fn, input, effects: [], violations: [], attempts: new Map(), pending: new Map(), openQueries: new Map() };
     let value;
     let thrown;
     let failed = false;
+    const stopTracking = trackSignalTimeouts();
     try {
       value = await this.#als.run(ctx, run);
     } catch (error) {
       failed = true;
       thrown = error;
+    } finally {
+      stopTracking();
     }
     const complain = (message) => {
       this.violate(message);
