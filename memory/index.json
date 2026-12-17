@@ -458,5 +458,15 @@
     "status": "active",
     "createdAt": "2026-12-17T01:27:17.260Z",
     "updatedAt": "2026-12-17T01:27:17.260Z"
+  },
+  {
+    "id": "7bc0fa44-c464-4322-a888-f31e4981f548",
+    "class": "DECISION",
+    "loadGuidance": "ALWAYS",
+    "title": "ACCOUNT_ID placeholder in test data",
+    "path": ".squad\\decisions\\inbox\\rob-mckenna-via-copilot-account-id-placeholder-in-test-data-7bc0fa44.md",
+    "status": "active",
+    "createdAt": "2026-12-17T02:19:46.373Z",
+    "updatedAt": "2026-12-17T02:19:46.373Z"
   }
 ]
