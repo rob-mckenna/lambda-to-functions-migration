@@ -638,5 +638,15 @@
     "status": "active",
     "createdAt": "2026-12-17T22:53:37.262Z",
     "updatedAt": "2026-12-17T22:53:37.262Z"
+  },
+  {
+    "id": "d3777fe5-6a1d-406d-9a9d-c8a5457f3d95",
+    "class": "DECISION",
+    "loadGuidance": "ALWAYS",
+    "title": "PR #94 lead review: request changes (CFS example-config allowance, evidence on #93)",
+    "path": ".squad\\decisions\\inbox\\lead-pr-94-lead-review-request-changes-cfs-example-config-allowance-e-d3777fe5.md",
+    "status": "active",
+    "createdAt": "2026-12-17T23:10:00.051Z",
+    "updatedAt": "2026-12-17T23:10:00.051Z"
   }
 ]
