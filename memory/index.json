@@ -508,5 +508,15 @@
     "status": "active",
     "createdAt": "2026-12-17T04:42:01.321Z",
     "updatedAt": "2026-12-17T04:42:01.321Z"
+  },
+  {
+    "id": "34e805e5-24a9-4019-abec-187a14964292",
+    "class": "DECISION",
+    "loadGuidance": "ALWAYS",
+    "title": "DP-5 notify-sender throws on both paths",
+    "path": ".squad\\decisions\\inbox\\rob-mckenna-via-copilot-dp-5-notify-sender-throws-on-both-paths-34e805e5.md",
+    "status": "active",
+    "createdAt": "2026-12-17T04:54:34.913Z",
+    "updatedAt": "2026-12-17T04:54:34.913Z"
   }
 ]
