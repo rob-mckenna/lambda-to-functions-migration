@@ -558,5 +558,15 @@
     "status": "active",
     "createdAt": "2026-12-17T09:35:00.882Z",
     "updatedAt": "2026-12-17T09:35:00.882Z"
+  },
+  {
+    "id": "b080e9ce-cbea-448b-ac3e-456933f5b295",
+    "class": "DECISION",
+    "loadGuidance": "ALWAYS",
+    "title": "Function injection seam standard; recorder contract in golden README",
+    "path": ".squad\\decisions\\inbox\\rob-mckenna-via-copilot-function-injection-seam-standard-recorder-contract-in-golden-rea-b080e9ce.md",
+    "status": "active",
+    "createdAt": "2026-12-17T09:38:03.206Z",
+    "updatedAt": "2026-12-17T09:38:03.206Z"
   }
 ]
