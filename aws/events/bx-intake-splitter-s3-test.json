@@ -1,0 +1,20 @@
+{
+  "Records": [
+    {
+      "messageId": "b94e2d10-6f3a-4c77-8a05-1d7e3f9a2c42",
+      "receiptHandle": "AQEBEXAMPLEReceiptHandleForTheTestMessage==",
+      "body": "{\"Service\":\"Amazon S3\",\"Event\":\"s3:TestEvent\",\"Time\":\"2026-12-01T14:02:11.456Z\",\"Bucket\":\"bx-landing-ACCOUNT_ID\",\"RequestId\":\"EXAMPLE9F3A1B7C2\",\"HostId\":\"EXAMPLE456/abcdefghijklmnopqrstuvwxyz0123456789\"}",
+      "attributes": {
+        "ApproximateReceiveCount": "1",
+        "SentTimestamp": "1764597731602",
+        "SenderId": "AIDAEXAMPLESENDERID",
+        "ApproximateFirstReceiveTimestamp": "1764597731610"
+      },
+      "messageAttributes": {},
+      "md5OfBody": "47a5ee3bc661c932016bd2a04682eda4",
+      "eventSource": "aws:sqs",
+      "eventSourceARN": "arn:aws:sqs:us-east-1:ACCOUNT_ID:bx-intake",
+      "awsRegion": "us-east-1"
+    }
+  ]
+}
