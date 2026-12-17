@@ -498,5 +498,15 @@
     "status": "active",
     "createdAt": "2026-12-17T02:58:12.228Z",
     "updatedAt": "2026-12-17T02:58:12.228Z"
+  },
+  {
+    "id": "9a9d852c-ae58-4b19-bbad-d675936ea85c",
+    "class": "DECISION",
+    "loadGuidance": "ALWAYS",
+    "title": "DP-4 BatchExchange Count metrics with Status dimension",
+    "path": ".squad\\decisions\\inbox\\rob-mckenna-via-copilot-dp-4-batchexchange-count-metrics-with-status-dimension-9a9d852c.md",
+    "status": "active",
+    "createdAt": "2026-12-17T04:42:01.321Z",
+    "updatedAt": "2026-12-17T04:42:01.321Z"
   }
 ]
