@@ -93,3 +93,4 @@
 {"timestamp":"2026-12-17T20:07:28.045Z","action":"write","id":"9d0fc05e-19c4-438f-9175-f37ac5cdaf6f","class":"DECISION","title":"Staged bucket: message carries the logical name; the validator reads STAGED_BUCKET_NAME from its env","path":".squad\\decisions\\inbox\\rob-mckenna-via-copilot-staged-bucket-message-carries-the-logical-name-the-validator-rea-9d0fc05e.md","reason":"Content is allowed for governed local memory","actor":"Rob McKenna (via Copilot)","provider":"local"}
 {"timestamp":"2026-12-17T20:24:04.983Z","action":"search","reason":"Search returned 0 result(s)"}
 {"timestamp":"2026-12-17T20:33:34.873Z","action":"search","reason":"Search returned 0 result(s)"}
+{"timestamp":"2026-12-17T20:34:07.960Z","action":"search","reason":"Search returned 1 result(s)"}
