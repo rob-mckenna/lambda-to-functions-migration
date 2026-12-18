@@ -1,0 +1,20 @@
+{
+  "Records": [
+    {
+      "messageId": "EXAMPLE-MESSAGE-ID-1",
+      "receiptHandle": "EXAMPLE-RECEIPT-HANDLE-1",
+      "body": "{\"Type\":\"Notification\",\"MessageId\":\"EXAMPLE-SNS-MESSAGE-ID-1\",\"TopicArn\":\"arn:aws:sns:us-east-1:ACCOUNT_ID:bx-batch-status\",\"Subject\":\"batch.status.changed\",\"Message\":\"{\\\"schemaVersion\\\":\\\"1\\\",\\\"batchId\\\":\\\"BX-601104-v-0001\\\",\\\"status\\\":\\\"VALIDATED\\\",\\\"previousStatus\\\":\\\"RECEIVED\\\",\\\"occurredAt\\\":\\\"2026-12-17T00:29:00Z\\\"}\",\"Timestamp\":\"2026-12-17T00:29:01.000Z\",\"MessageAttributes\":{\"status\":{\"Type\":\"String\",\"Value\":\"VALIDATED\"}}}",
+      "attributes": {
+        "ApproximateReceiveCount": "1",
+        "SentTimestamp": "1797489001000",
+        "SenderId": "EXAMPLE-SENDER",
+        "ApproximateFirstReceiveTimestamp": "1797489001100"
+      },
+      "messageAttributes": {},
+      "md5OfBody": "00000000000000000000000000000001",
+      "eventSource": "aws:sqs",
+      "eventSourceARN": "arn:aws:sqs:us-east-1:ACCOUNT_ID:bx-release",
+      "awsRegion": "us-east-1"
+    }
+  ]
+}

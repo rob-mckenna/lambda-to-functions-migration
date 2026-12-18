@@ -82,7 +82,7 @@ const ROLE_MATRIX = {
     ...common("ReleaseRouterLogGroup"),
     [SQS_READ, "GetAtt:ReleaseQueue.Arn"],
     [["s3:PutObject"], "Sub:${ReleasesBucket.Arn}/*"],
-    [["dynamodb:UpdateItem"], "GetAtt:BatchesTable.Arn"],
+    [["dynamodb:GetItem", "dynamodb:UpdateItem"], "GetAtt:BatchesTable.Arn"],
     [["lambda:InvokeFunction"], "GetAtt:NotifySenderFunction.Arn"],
   ],
   NotifySenderRole: [

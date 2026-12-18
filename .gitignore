@@ -56,5 +56,6 @@ local.settings.json
 # Build and dependency output
 node_modules/
 target/
+aws/functions/*/build/
 # Test scratch output
 tests/.tmp/

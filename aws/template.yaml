@@ -700,6 +700,7 @@ Resources:
               - Sid: MarkBatchReleased
                 Effect: Allow
                 Action:
+                  - dynamodb:GetItem
                   - dynamodb:UpdateItem
                 Resource: !GetAtt BatchesTable.Arn
               - Sid: InvokeNotifySender
@@ -959,6 +960,8 @@ Resources:
       CodeUri: functions/bx-release-router/
       Handler: index.handler
       Runtime: nodejs22.x
+      # Well inside the release queue's visibility timeout of 180 seconds.
+      Timeout: 30
       LoggingConfig:
         LogGroup: !Ref ReleaseRouterLogGroup
       Environment:
