@@ -811,9 +811,10 @@ test('a reviewed binary pinned by path and sha256 passes; a changed one fails ag
 });
 
 const NPMJS = 'registry.npmjs.org';
-const CFS_HOST = 'packagefeedproxy.microsoft.io';
+const DENIED_HOST = 'feed.registry.example';
 const ARTIFACTS_HOST = 'pkgs.dev.azure.com';
 const ARTIFACTS_LEGACY_HOST = 'contoso.pkgs.visualstudio.com';
+const NOT_A_URL = 'is not a URL, so it cannot be matched to an authorized registry host';
 const tarball = (host, name = 'pkg') => `https://${host}/${name}/-/${name}-1.0.0.tgz`;
 const lockfile = (packages) =>
   `${JSON.stringify({ name: 'fixture', version: '0.0.0', lockfileVersion: 3, requires: true, packages: { '': { name: 'fixture', version: '0.0.0' }, ...packages } }, null, 2)}\n`;
@@ -836,26 +837,36 @@ test('registry guard: a neutral lockfile passes, including file: and relative li
   assert.deepEqual(hits(result), []);
 });
 
-test('registry guard: CFS and Azure Artifacts hosts in a committed lockfile fail with file, package path and host', (t) => {
+test('registry guard: private feed hosts in committed lockfiles fail with file, package path and host, whatever the file name case', (t) => {
+  const bad = (name) => lockfile({ [`node_modules/${name}`]: withResolved(tarball(DENIED_HOST, name)) });
   const dir = makeRepo(t, {
     'app/package-lock.json': lockfile({
       'node_modules/clean': withResolved(tarball(NPMJS, 'clean')),
-      'node_modules/via-cfs': withResolved(tarball(CFS_HOST, 'via-cfs')),
+      'node_modules/via-feed': withResolved(tarball(DENIED_HOST, 'via-feed')),
       'node_modules/via-artifacts': withResolved(tarball(ARTIFACTS_HOST, 'via-artifacts')),
       'node_modules/via-legacy': withResolved(tarball(ARTIFACTS_LEGACY_HOST, 'via-legacy')),
     }),
+    'shrink/npm-shrinkwrap.json': bad('via-shrinkwrap'),
+    'hidden/node_modules/.package-lock.json': bad('via-hidden'),
+    'upper/Package-Lock.json': bad('via-upper'),
+    'upper/NPM-SHRINKWRAP.JSON': bad('via-upper-shrinkwrap'),
   });
 
   const result = runCheck(dir);
   assert.equal(result.status, 1, output(result));
-  assert.deepEqual(hits(result), [
-    `app/package-lock.json:node_modules/via-artifacts [registry-lockfile-host] resolved uses host ${ARTIFACTS_HOST}, which is not in the registry allowlist`,
-    `app/package-lock.json:node_modules/via-cfs [registry-lockfile-host] resolved uses host ${CFS_HOST}, which is not in the registry allowlist`,
-    `app/package-lock.json:node_modules/via-legacy [registry-lockfile-host] resolved uses host ${ARTIFACTS_LEGACY_HOST}, which is not in the registry allowlist`,
+  const notAllowed = (host) => `resolved uses host ${host}, which is not in the registry allowlist`;
+  assert.deepEqual(hits(result).sort(), [
+    `app/package-lock.json:node_modules/via-artifacts [registry-lockfile-host] ${notAllowed(ARTIFACTS_HOST)}`,
+    `app/package-lock.json:node_modules/via-feed [registry-lockfile-host] ${notAllowed(DENIED_HOST)}`,
+    `app/package-lock.json:node_modules/via-legacy [registry-lockfile-host] ${notAllowed(ARTIFACTS_LEGACY_HOST)}`,
+    `hidden/node_modules/.package-lock.json:node_modules/via-hidden [registry-lockfile-host] ${notAllowed(DENIED_HOST)}`,
+    `shrink/npm-shrinkwrap.json:node_modules/via-shrinkwrap [registry-lockfile-host] ${notAllowed(DENIED_HOST)}`,
+    `upper/NPM-SHRINKWRAP.JSON:node_modules/via-upper-shrinkwrap [registry-lockfile-host] ${notAllowed(DENIED_HOST)}`,
+    `upper/Package-Lock.json:node_modules/via-upper [registry-lockfile-host] ${notAllowed(DENIED_HOST)}`,
   ]);
 });
 
-test('registry guard: look-alike, port, plain-text, credential and host-less resolved values fail; lockfile v1 nesting is walked', (t) => {
+test('registry guard: look-alike, port, protocol, credential and host-less resolved values fail; lockfile v1 nesting is walked', (t) => {
   const lock = {
     name: 'fixture',
     lockfileVersion: 1,
@@ -868,9 +879,15 @@ test('registry guard: look-alike, port, plain-text, credential and host-less res
           lookalike: withResolved(tarball(`${NPMJS}.registry.example.net`, 'lookalike')),
           ported: withResolved(`https://${NPMJS}:8443/ported/-/ported-1.0.0.tgz`),
           plain: withResolved(`http://${NPMJS}/plain/-/plain-1.0.0.tgz`),
+          gitplus: withResolved(`git+https://${NPMJS}/gitplus.git`),
+          ftp: withResolved(`ftp://${NPMJS}/ftp/-/ftp-1.0.0.tgz`),
           credentialed: withResolved(`https://user:secret-value@${NPMJS}/credentialed/-/credentialed-1.0.0.tgz`),
           shorthand: withResolved('someone/repo'),
           unauthorized: withResolved(tarball('registry.example.net', 'unauthorized')),
+          unc: withResolved('file://fileserver/share/pkg.tgz'),
+          share: withResolved('\\\\fileserver\\share\\pkg.tgz'),
+          numeric: withResolved(42),
+          nested: { version: tarball(DENIED_HOST, 'nested'), requires: { dep: `git+ssh://${DENIED_HOST}/dep.git` } },
         },
       },
     },
@@ -880,14 +897,22 @@ test('registry guard: look-alike, port, plain-text, credential and host-less res
   const result = runCheck(dir);
   assert.equal(result.status, 1, output(result));
   const base = 'package-lock.json:node_modules/outer/node_modules';
+  const notAllowed = (host) => `uses host ${host}, which is not in the registry allowlist`;
   assert.deepEqual(hits(result), [
     'package-lock.json:1 [email-address]', // user:secret@host also looks like an email address to the generic rule
     `${base}/credentialed [registry-lockfile-host] resolved embeds credentials in the URL (host ${NPMJS})`,
-    `${base}/lookalike [registry-lockfile-host] resolved uses host ${NPMJS}.registry.example.net, which is not in the registry allowlist`,
-    `${base}/plain [registry-lockfile-host] resolved uses host ${NPMJS} over plain text; use https`,
-    `${base}/ported [registry-lockfile-host] resolved uses host ${NPMJS}:8443, which is not in the registry allowlist`,
-    `${base}/shorthand [registry-lockfile-host] resolved is not a URL, so it cannot be matched to an authorized registry host`,
-    `${base}/unauthorized [registry-lockfile-host] resolved uses host registry.example.net, which is not in the registry allowlist`,
+    `${base}/ftp [registry-lockfile-host] resolved uses protocol ftp: (host ${NPMJS}); only https is allowed`,
+    `${base}/gitplus [registry-lockfile-host] resolved uses protocol git+https: (host ${NPMJS}); only https is allowed`,
+    `${base}/lookalike [registry-lockfile-host] resolved ${notAllowed(`${NPMJS}.registry.example.net`)}`,
+    `${base}/nested#requires.dep [registry-lockfile-host] spec ${notAllowed(DENIED_HOST)}`,
+    `${base}/nested#version [registry-lockfile-host] spec ${notAllowed(DENIED_HOST)}`,
+    `${base}/numeric [registry-lockfile-host] has a "resolved" value that is not a string`,
+    `${base}/plain [registry-lockfile-host] resolved uses protocol http: (host ${NPMJS}); only https is allowed`,
+    `${base}/ported [registry-lockfile-host] resolved ${notAllowed(`${NPMJS}:8443`)}`,
+    `${base}/share [registry-lockfile-host] resolved is a network share path, so it cannot be matched to an authorized registry host`,
+    `${base}/shorthand [registry-lockfile-host] resolved ${NOT_A_URL}`,
+    `${base}/unauthorized [registry-lockfile-host] resolved ${notAllowed('registry.example.net')}`,
+    `${base}/unc [registry-lockfile-host] resolved is a file: link to another host, so it cannot be matched to an authorized registry host`,
   ]);
   assert.ok(!output(result).includes('secret-value'));
 
@@ -896,38 +921,151 @@ test('registry guard: look-alike, port, plain-text, credential and host-less res
   assert.deepEqual(hits(runCheck(dir)), ['package-lock.json:file [lockfile-unparseable]']);
 });
 
-test('registry guard: shipped config is checked; placeholder examples pass and a live .npmrc cannot name a private feed', (t) => {
-  const exampleConfig = fs.readFileSync(path.join(repoRoot, '.npmrc.example'), 'utf8');
+test('registry guard: lockfile entries without resolved are checked through their spec', (t) => {
   const dir = makeRepo(t, {
-    '.npmrc.example': exampleConfig,
-    'tools/.npmrc.sample': `registry=https://${CFS_HOST}/npm/\n//${CFS_HOST}/npm/:_authToken=\${NPM_TOKEN}\n`,
-    'env/.npmrc': 'registry=${NPM_REGISTRY}\n; registry=https://registry.example.net/\nfetch-retries=1\n',
-    'good/.npmrc': `registry=https://${NPMJS}/\n@org:registry=https://${NPMJS}/\n`,
-    'bad/.npmrc': `# comment\nregistry=https://${CFS_HOST}/npm/\n@org:registry=https://registry.example.net/\n//${ARTIFACTS_HOST}/org/_packaging/feed/npm/registry/:_authToken=\${NPM_TOKEN}\n`,
+    'package-lock.json': lockfile({
+      'node_modules/by-url': { version: tarball(DENIED_HOST, 'by-url') },
+      'node_modules/by-git': { version: `git+https://${DENIED_HOST}/by-git.git#abc123` },
+      'node_modules/by-range': { version: '1.2.3', dependencies: { dep: '^1.0.0', alias: 'npm:other@^2.0.0' } },
+    }),
   });
 
-  const result = runCheck(dir);
-  assert.equal(result.status, 1, output(result));
-  assert.deepEqual(hits(result), [
-    `bad/.npmrc:2 [registry-config-host] registry uses host ${CFS_HOST}, which is not in the registry allowlist`,
-    'bad/.npmrc:3 [registry-config-host] registry uses host registry.example.net, which is not in the registry allowlist',
-    `bad/.npmrc:4 [registry-config-host] credential scope uses host ${ARTIFACTS_HOST}, which is not in the registry allowlist`,
+  assert.deepEqual(hits(runCheck(dir)), [
+    `package-lock.json:node_modules/by-git#version [registry-lockfile-host] spec uses host ${DENIED_HOST}, which is not in the registry allowlist`,
+    `package-lock.json:node_modules/by-url#version [registry-lockfile-host] spec uses host ${DENIED_HOST}, which is not in the registry allowlist`,
   ]);
 });
 
-test('registry guard: publishConfig with an unauthorized registry fails; the neutral registry and other fields pass', (t) => {
-  const manifest = (publishConfig) => `${JSON.stringify({ name: 'fixture', version: '0.0.0', publishConfig })}\n`;
+test('registry guard: .npmrc is parsed like npm does; hosts are checked even when a placeholder appears elsewhere in the value', (t) => {
+  const exampleConfig = fs.readFileSync(path.join(repoRoot, '.npmrc.example'), 'utf8');
+  const lines = [
+    '# comment',
+    `registry=https://${DENIED_HOST}/npm/ ; trailing comment`,
+    `registry=https://${DENIED_HOST}/\${FEED_PATH}/`,
+    `registry="https://${DENIED_HOST}/"`,
+    `"@org:registry"=https://${DENIED_HOST}/`,
+    `@org:registry[]=https://${DENIED_HOST}/`,
+    `//${DENIED_HOST}:_authToken=\${NPM_TOKEN}`,
+    `//${DENIED_HOST}/org/:_authToken=\${NPM_TOKEN}`,
+    `//${NPMJS}/:_authToken=literal-value`,
+    `//${NPMJS}/:_auth = literal-value`,
+    '_password=literal-value',
+    'username=someone',
+    `//\${FEED_HOST}/:_authToken=\${NPM_TOKEN}`,
+    `registry=https://${NPMJS}/ # ${DENIED_HOST}`,
+    'registry=${NPM_REGISTRY}',
+    'registry=https://${FEED_HOST}/npm/',
+    '_authToken=${NPM_TOKEN}',
+    `//${NPMJS}/:_authToken=`,
+    `; registry=https://${DENIED_HOST}/`,
+    '[section]',
+  ];
   const dir = makeRepo(t, {
-    'ok/package.json': manifest({ registry: `https://${NPMJS}/`, access: 'public' }),
-    'none/package.json': `${JSON.stringify({ name: 'fixture', version: '0.0.0' })}\n`,
-    'bad/package.json': manifest({ registry: 'https://registry.example.net/', '@org:registry': `https://${CFS_HOST}/npm/` }),
+    '.npmrc.example': exampleConfig,
+    'tools/.npmrc.sample': `registry=https://${DENIED_HOST}/npm/\n`,
+    'tools/.npmrc.example': `//pkgs.example.com/npm/:_authToken=literal-value\n`,
+    'good/.npmrc': `registry=https://${NPMJS}/\n@org:registry=https://${NPMJS}/\n`,
+    'cased/.NPMRC': `registry=https://${DENIED_HOST}/\n`,
+    'bad/.npmrc': `${lines.join('\n')}\n`,
   });
 
   const result = runCheck(dir);
   assert.equal(result.status, 1, output(result));
-  assert.deepEqual(hits(result), [
-    `bad/package.json:publishConfig.@org:registry [registry-config-host] registry uses host ${CFS_HOST}, which is not in the registry allowlist`,
+  const notAllowed = (subject) => `${subject} uses host ${DENIED_HOST}, which is not in the registry allowlist`;
+  const literal = (key) => `credential ${key} has a literal value; reference an environment variable with a \${NAME} placeholder`;
+  const expected = [
+    `bad/.npmrc:2 [registry-config-host] ${notAllowed('registry')}`,
+    `bad/.npmrc:3 [registry-config-host] ${notAllowed('registry')}`,
+    `bad/.npmrc:4 [registry-config-host] ${notAllowed('registry')}`,
+    `bad/.npmrc:5 [registry-config-host] ${notAllowed('registry')}`,
+    `bad/.npmrc:6 [registry-config-host] ${notAllowed('registry')}`,
+    `bad/.npmrc:7 [registry-config-host] ${notAllowed('credential scope')}`,
+    `bad/.npmrc:8 [registry-config-host] ${notAllowed('credential scope')}`,
+    `bad/.npmrc:9 [registry-config-host] ${literal('_authToken')}`,
+    `bad/.npmrc:10 [registry-config-host] ${literal('_auth')}`,
+    `bad/.npmrc:11 [registry-config-host] ${literal('_password')}`,
+    `bad/.npmrc:12 [registry-config-host] ${literal('username')}`,
+    `cased/.NPMRC:1 [registry-config-host] ${notAllowed('registry')}`,
+    `tools/.npmrc.example:1 [registry-config-host] ${literal('_authToken')}`,
+    `tools/.npmrc.sample:1 [registry-config-host] ${notAllowed('registry')}`,
+  ];
+  assert.deepEqual(hits(result).sort(), expected.sort());
+  assert.ok(!output(result).includes('literal-value'));
+});
+
+test('registry guard: a local .npmrc that git ignores is not scanned', (t) => {
+  const dir = mkDir(t);
+  git(dir, 'init', '-q');
+  write(dir, '.gitignore', '.npmrc\n');
+  write(dir, '.npmrc', `registry=https://${DENIED_HOST}/npm/\n//${DENIED_HOST}/npm/:_authToken=literal-value\n`);
+  write(dir, 'README.md', 'notes\n');
+  git(dir, 'add', '-A');
+
+  const result = runCheck(dir);
+  assert.equal(result.status, 0, output(result));
+  assert.deepEqual(hits(result), []);
+  assert.match(result.stdout, /scanned 2 file\(s\)/);
+});
+
+test('registry guard: publishConfig is parsed like .npmrc; the neutral registry and other fields pass', (t) => {
+  const manifest = (publishConfig) => `${JSON.stringify({ name: 'fixture', version: '0.0.0', publishConfig })}\n`;
+  const dir = makeRepo(t, {
+    'ok/package.json': manifest({ registry: `https://${NPMJS}/`, access: 'public', '//pkgs.example.com/:_authToken': '${NPM_TOKEN}' }),
+    'env/package.json': manifest({ registry: '${NPM_REGISTRY}' }),
+    'none/package.json': `${JSON.stringify({ name: 'fixture', version: '0.0.0' })}\n`,
+    'bad/package.json': manifest({
+      registry: 'https://registry.example.net/',
+      '@org:registry': `https://${DENIED_HOST}/npm/`,
+      'other:registry': `https://${DENIED_HOST}/\${FEED_PATH}/`,
+      [`//${DENIED_HOST}/:_authToken`]: '${NPM_TOKEN}',
+      [`//${NPMJS}/:_authToken`]: 'literal-value',
+    }),
+  });
+
+  const result = runCheck(dir);
+  assert.equal(result.status, 1, output(result));
+  assert.deepEqual(hits(result).sort(), [
+    `bad/package.json:publishConfig.//${NPMJS}/:_authToken [registry-config-host] credential _authToken has a literal value; reference an environment variable with a \${NAME} placeholder`,
+    `bad/package.json:publishConfig.//${DENIED_HOST}/:_authToken [registry-config-host] credential scope uses host ${DENIED_HOST}, which is not in the registry allowlist`,
+    `bad/package.json:publishConfig.@org:registry [registry-config-host] registry uses host ${DENIED_HOST}, which is not in the registry allowlist`,
+    `bad/package.json:publishConfig.other:registry [registry-config-host] registry uses host ${DENIED_HOST}, which is not in the registry allowlist`,
     'bad/package.json:publishConfig.registry [registry-config-host] registry uses host registry.example.net, which is not in the registry allowlist',
+  ].sort());
+});
+
+test('registry guard: package.json dependency specs that name a URL or git host are checked; ranges and local links pass', (t) => {
+  const manifest = (fields) => `${JSON.stringify({ name: 'fixture', version: '0.0.0', ...fields })}\n`;
+  const dir = makeRepo(t, {
+    'ok/package.json': manifest({
+      dependencies: { range: '^1.0.0', tag: 'latest', alias: 'npm:other@^2.0.0', local: 'file:../local', relative: '../other', workspace: 'workspace:*' },
+      devDependencies: { tarball: tarball(NPMJS, 'tarball') },
+      overrides: { range: '1.2.3', nested: { deep: '^2.0.0' } },
+    }),
+    'bad/package.json': manifest({
+      dependencies: { byUrl: tarball(DENIED_HOST, 'by-url'), byGit: `git+https://${DENIED_HOST}/by-git.git`, onGithub: 'github:someone/repo', short: 'someone/repo' },
+      devDependencies: { plain: `http://${NPMJS}/plain/-/plain-1.0.0.tgz` },
+      optionalDependencies: { unc: 'file://fileserver/share/pkg.tgz', share: '\\\\fileserver\\share\\pkg.tgz' },
+      peerDependencies: { viaGit: `git+ssh://${DENIED_HOST}/peer.git` },
+      overrides: { top: tarball(DENIED_HOST, 'top'), nested: { deep: tarball(DENIED_HOST, 'deep') } },
+    }),
+    'broken/package.json': '{ not json',
+  });
+
+  const result = runCheck(dir);
+  assert.equal(result.status, 1, output(result));
+  const notAllowed = (host) => `dependency spec uses host ${host}, which is not in the registry allowlist`;
+  assert.deepEqual(hits(result).sort(), [
+    `bad/package.json:dependencies.byGit [registry-dependency-host] ${notAllowed(DENIED_HOST)}`,
+    `bad/package.json:dependencies.byUrl [registry-dependency-host] ${notAllowed(DENIED_HOST)}`,
+    'bad/package.json:dependencies.onGithub [registry-dependency-host] dependency spec is a hosted git shorthand, so it cannot be matched to an authorized registry host',
+    'bad/package.json:dependencies.short [registry-dependency-host] dependency spec is a git shorthand, so it cannot be matched to an authorized registry host',
+    `bad/package.json:devDependencies.plain [registry-dependency-host] dependency spec uses protocol http: (host ${NPMJS}); only https is allowed`,
+    `bad/package.json:optionalDependencies.share [registry-dependency-host] dependency spec is a network share path, so it cannot be matched to an authorized registry host`,
+    'bad/package.json:optionalDependencies.unc [registry-dependency-host] dependency spec is a file: link to another host, so it cannot be matched to an authorized registry host',
+    `bad/package.json:overrides.nested.deep [registry-dependency-host] ${notAllowed(DENIED_HOST)}`,
+    `bad/package.json:overrides.top [registry-dependency-host] ${notAllowed(DENIED_HOST)}`,
+    `bad/package.json:peerDependencies.viaGit [registry-dependency-host] ${notAllowed(DENIED_HOST)}`,
+    'broken/package.json:file [manifest-unparseable]',
   ]);
 });
 
@@ -956,6 +1094,13 @@ test('registry guard: the allowlist is fail-closed, validated, and extending it 
     assert.match(result.stderr, /registryHosts #\d/);
   }
   assert.equal(run('registry.example.net').status, 2);
+
+  const second = writeAllowlist(t, allowlistWith({ registryHosts: [{ ...entry, pathRegex: 'reviewed/.*' }] }));
+  write(dir, 'reviewed/package-lock.json', lockfile({ 'node_modules/pkg': withResolved(tarball('registry.example.net', 'pkg')) }));
+  git(dir, 'add', '-A');
+  assert.deepEqual(hits(runCheck(dir, ['--allowlist', second])), [
+    'package-lock.json:node_modules/pkg [registry-lockfile-host] resolved uses host registry.example.net, which is not in the registry allowlist',
+  ]);
 });
 
 test('registry guard: a denylisted host or package name is redacted from the output', (t) => {

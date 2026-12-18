@@ -535,8 +535,12 @@ function scanText(source, ctx) {
 // Registry hosts: committed lockfiles and shipped package-manager configuration
 // ---------------------------------------------------------------------------------------------
 
-const LOCKFILE_NAMES = new Set(['package-lock.json', 'npm-shrinkwrap.json']);
-const PLAINTEXT_PROTOCOLS = new Set(['http:', 'git+http:', 'git:']);
+const LOCKFILE_NAMES = new Set(['package-lock.json', 'npm-shrinkwrap.json', '.package-lock.json']);
+const DEPENDENCY_FIELDS = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'];
+const CREDENTIAL_KEYS = new Set(['_authtoken', '_auth', '_password', 'username']);
+const ENV_PLACEHOLDER = /\$\{[^}]*\}/;
+const WHOLE_ENV_PLACEHOLDER = /^\$\{[A-Za-z_][A-Za-z0-9_]*\}$/;
+const NOT_A_URL = 'is not a URL, so it cannot be matched to an authorized registry host';
 
 function registryHostAllowed(host, scope, relativePath, entries) {
   return entries.some((entry) => {
@@ -546,33 +550,84 @@ function registryHostAllowed(host, scope, relativePath, entries) {
   });
 }
 
-// Returns { local: true } for file: links and ./ or ../ paths, { problem } when no host can be determined,
-// otherwise { host, plaintext, credentials }. User info is never returned, so it can never be printed.
-function inspectRegistryUrl(raw, allowLocal) {
+const isNetworkSharePath = (value) => /^(?:\\\\|\/\/)/.test(value);
+
+// Returns { local: true } for links that stay on this machine (file: without a host, ./ and ../ paths) when allowLocal
+// is set, { problem } when no host can be determined, { unknown: true } when the host itself is an environment
+// placeholder (allowPlaceholder), otherwise { host, protocol, credentials }. User info is never returned, so it can
+// never be printed.
+function inspectRegistryUrl(raw, { allowLocal = false, allowPlaceholder = false } = {}) {
   const value = raw.trim();
-  if (allowLocal && /^(?:file:|\.{1,2}[\\/])/i.test(value)) return { local: true };
+  if (allowLocal) {
+    if (isNetworkSharePath(value)) return { problem: 'is a network share path, so it cannot be matched to an authorized registry host' };
+    if (/^file:/i.test(value)) {
+      try {
+        return new URL(value).host === '' ? { local: true } : { problem: 'is a file: link to another host, so it cannot be matched to an authorized registry host' };
+      } catch {
+        return { problem: NOT_A_URL };
+      }
+    }
+    if (/^\.{1,2}[\\/]/.test(value)) return { local: true };
+  }
+  if (allowPlaceholder && ENV_PLACEHOLDER.test(value)) {
+    // Only a placeholder in the host position leaves the host unknown; a literal host is still checked.
+    const parts = /^([^/\\?#:]*):\/\/([^/\\?#]*)/.exec(value);
+    if (!parts) return value.startsWith('${') ? { unknown: true } : { problem: NOT_A_URL };
+    const at = parts[2].lastIndexOf('@');
+    const credentials = at !== -1;
+    const hostPart = parts[2].slice(at + 1);
+    if (ENV_PLACEHOLDER.test(hostPart)) return { unknown: true, credentials };
+    try {
+      const url = new URL(`https://${hostPart}/`);
+      return { host: url.host.toLowerCase(), protocol: ENV_PLACEHOLDER.test(parts[1]) ? '' : `${parts[1].toLowerCase()}:`, credentials };
+    } catch {
+      return { problem: NOT_A_URL };
+    }
+  }
   let url;
   try {
     url = new URL(value);
   } catch {
-    return { problem: 'is not a URL' };
+    return { problem: NOT_A_URL };
   }
-  if (url.host === '') return { problem: 'has no host' };
-  return { host: url.host.toLowerCase(), plaintext: PLAINTEXT_PROTOCOLS.has(url.protocol), credentials: url.username !== '' || url.password !== '' };
+  if (url.host === '') return { problem: 'has no host, so it cannot be matched to an authorized registry host' };
+  return { host: url.host.toLowerCase(), protocol: url.protocol, credentials: url.username !== '' || url.password !== '' };
 }
 
+// A dependency spec is a version range, a tag, a local path or an npm: alias (all without a network destination), or
+// a URL, git or hosted-git spec that npm fetches directly.
+function inspectDependencySpec(raw) {
+  const value = raw.trim();
+  if (/^(?:npm|workspace):/i.test(value)) return { local: true };
+  if (isNetworkSharePath(value)) return { problem: 'is a network share path, so it cannot be matched to an authorized registry host' };
+  if (/^(?:\.{1,2}[\\/]|~[\\/]|\/|[A-Za-z]:[\\/])/.test(value)) return { local: true };
+  if (/^file:/i.test(value)) return inspectRegistryUrl(value, { allowLocal: true });
+  if (/^(?:github|gitlab|bitbucket|gist):/i.test(value)) return { problem: 'is a hosted git shorthand, so it cannot be matched to an authorized registry host' };
+  if (/^[a-z][a-z0-9+.-]*:/i.test(value)) return inspectRegistryUrl(value);
+  if (/[\\/]/.test(value)) return { problem: 'is a git shorthand, so it cannot be matched to an authorized registry host' };
+  return { local: true };
+}
+
+// Lockfile values that npm uses to decide where a package comes from: `resolved` URLs, plus the dependency specs and
+// legacy `version` values that can be URLs (an entry without `resolved` is fetched from its spec).
 function lockfileLocations(lock) {
-  const seen = new Set();
-  const found = [];
-  const add = (pkg, resolved) => {
-    const key = `${pkg}\0${typeof resolved === 'string' ? resolved : ''}`;
-    if (!seen.has(key)) {
-      seen.add(key);
-      found.push({ pkg, resolved });
+  const found = new Map();
+  const add = (locator, kind, value) => found.set(`${locator}\0${kind}\0${typeof value === 'string' ? value : '\0'}`, { locator, kind, value });
+  const addSpecs = (pkg, entry) => {
+    for (const field of [...DEPENDENCY_FIELDS, 'requires']) {
+      const map = entry[field];
+      if (!map || typeof map !== 'object' || Array.isArray(map)) continue;
+      for (const [dependency, spec] of Object.entries(map)) {
+        if (typeof spec === 'string' || field !== 'dependencies') add(`${pkg}#${field}.${dependency}`, 'spec', spec);
+      }
     }
+    if (entry.version !== undefined) add(`${pkg}#version`, 'spec', entry.version);
   };
   for (const [key, entry] of Object.entries(lock.packages && typeof lock.packages === 'object' ? lock.packages : {})) {
-    if (entry && typeof entry === 'object' && entry.resolved !== undefined) add(key === '' ? '(root)' : key, entry.resolved);
+    if (!entry || typeof entry !== 'object') continue;
+    const pkg = key === '' ? '(root)' : key;
+    if (entry.resolved !== undefined) add(pkg, 'resolved', entry.resolved);
+    addSpecs(pkg, entry);
   }
   const stack = lock.dependencies && typeof lock.dependencies === 'object' ? [{ deps: lock.dependencies, prefix: '' }] : [];
   while (stack.length > 0) {
@@ -580,53 +635,121 @@ function lockfileLocations(lock) {
     for (const [name, entry] of Object.entries(deps)) {
       if (!entry || typeof entry !== 'object') continue;
       const pkg = `${prefix}node_modules/${name}`;
-      if (entry.resolved !== undefined) add(pkg, entry.resolved);
+      if (entry.resolved !== undefined) add(pkg, 'resolved', entry.resolved);
+      addSpecs(pkg, entry);
       if (entry.dependencies && typeof entry.dependencies === 'object') stack.push({ deps: entry.dependencies, prefix: `${pkg}/` });
     }
   }
-  return found;
+  return [...found.values()];
+}
+
+// Reads a value the way npm's ini parser does: a quoted value is JSON-decoded, otherwise an unescaped # or ;
+// starts a comment.
+function iniUnsafe(raw) {
+  const value = (raw || '').trim();
+  if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
+    const inner = value.startsWith("'") ? value.slice(1, -1) : value;
+    try {
+      return JSON.parse(inner);
+    } catch {
+      return inner;
+    }
+  }
+  let escaped = false;
+  let out = '';
+  for (const char of value) {
+    if (escaped) {
+      out += '\\;#'.includes(char) ? char : `\\${char}`;
+      escaped = false;
+    } else if (char === ';' || char === '#') {
+      break;
+    } else if (char === '\\') {
+      escaped = true;
+    } else {
+      out += char;
+    }
+  }
+  return (escaped ? `${out}\\` : out).trim();
 }
 
 function scanRegistryHosts(source, ctx) {
   const relativePath = source.sourceId;
-  const name = path.posix.basename(relativePath);
+  // npm reads these files through the operating system, which may be case-insensitive.
+  const name = path.posix.basename(relativePath).toLowerCase();
   const isLockfile = LOCKFILE_NAMES.has(name);
   const isNpmrc = name === '.npmrc' || name.startsWith('.npmrc.');
   const isPackageJson = name === 'package.json';
   if (!isLockfile && !isNpmrc && !isPackageJson) return [];
 
   const findings = [];
-  const scope = isLockfile ? 'lockfile' : 'config';
-  const ruleId = isLockfile ? 'registry-lockfile-host' : 'registry-config-host';
-  const safe = (text, label) => (touchesDenylist(text, ctx.terms) ? `[redacted-${label}]` : text);
-  const report = (locator, detail) => findings.push(newFinding(source, ruleId, locator, { detail }));
-  const checkHost = (locator, subject, result) => {
-    if (result.problem) return report(locator, `${subject} ${result.problem}, so it cannot be matched to an authorized registry host`);
+  const text = source.text.replace(/^\uFEFF/, '');
+  const safe = (value, label) => (touchesDenylist(value, ctx.terms) ? `[redacted-${label}]` : value);
+  const report = (ruleId, locator, detail) => findings.push(newFinding(source, ruleId, locator, { detail }));
+  const unparseable = (ruleId) => [newFinding(source, ruleId, 'file', {})];
+  const checkHost = (ruleId, scope, locator, subject, result) => {
+    if (result.local) return undefined;
+    if (result.problem) return report(ruleId, locator, `${subject} ${result.problem}`);
+    if (result.unknown) return result.credentials ? report(ruleId, locator, `${subject} embeds credentials in the URL`) : undefined;
     const shown = safe(result.host, 'host');
     if (!registryHostAllowed(result.host, scope, relativePath, ctx.allowlist.registryHosts)) {
-      return report(locator, `${subject} uses host ${shown}, which is not in the registry allowlist`);
+      return report(ruleId, locator, `${subject} uses host ${shown}, which is not in the registry allowlist`);
     }
-    if (result.plaintext) return report(locator, `${subject} uses host ${shown} over plain text; use https`);
-    if (result.credentials) return report(locator, `${subject} embeds credentials in the URL (host ${shown})`);
+    if (result.protocol && result.protocol !== 'https:') {
+      return report(ruleId, locator, `${subject} uses protocol ${safe(result.protocol, 'protocol')} (host ${shown}); only https is allowed`);
+    }
+    if (result.credentials) return report(ruleId, locator, `${subject} embeds credentials in the URL (host ${shown})`);
+    return undefined;
+  };
+
+  // One npm config entry, from an .npmrc line or a package.json publishConfig member.
+  const configEntry = (locator, rawKey, rawValue) => {
+    if (typeof rawValue !== 'string') return;
+    const ruleId = 'registry-config-host';
+    const key = rawKey.endsWith('[]') ? rawKey.slice(0, -2) : rawKey;
+    const value = rawValue.trim();
+    const requirePlaceholder = (credential) => {
+      if (value !== '' && !WHOLE_ENV_PLACEHOLDER.test(value)) {
+        report(ruleId, locator, `credential ${credential} has a literal value; reference an environment variable with a \${NAME} placeholder`);
+      }
+    };
+    if (key.startsWith('//')) {
+      // "//host[:port][/path/]:_authToken" names the registry host the credential is sent to; the path is optional.
+      const rest = key.slice(2);
+      const named = /^(.*):([^:/\]]*)$/.exec(rest);
+      const authority = (named ? named[1] : rest).split('/')[0];
+      if (!ENV_PLACEHOLDER.test(authority)) {
+        checkHost(ruleId, 'config', locator, 'credential scope', authority === '' ? { problem: NOT_A_URL } : inspectRegistryUrl(`https://${authority}/`));
+      }
+      if (named && CREDENTIAL_KEYS.has(named[2].toLowerCase())) requirePlaceholder(named[2]);
+      return;
+    }
+    const lowered = key.toLowerCase();
+    if (CREDENTIAL_KEYS.has(lowered)) return requirePlaceholder(key);
+    const isRegistryKey = /(?:^|:)registry$/.test(lowered.replace(/\$\{[^}]*\}/g, ''));
+    // A key that is itself a placeholder could expand to a registry key, so a literal URL host is still checked.
+    const maybeRegistry = ENV_PLACEHOLDER.test(key) && /^[^/\\?#:]*:\/\//.test(value);
+    if ((isRegistryKey || maybeRegistry) && value !== '') {
+      checkHost(ruleId, 'config', locator, 'registry', inspectRegistryUrl(value, { allowPlaceholder: true }));
+    }
     return undefined;
   };
 
   if (isLockfile) {
     let lock;
     try {
-      lock = JSON.parse(source.text);
+      lock = JSON.parse(text);
     } catch {
-      return [newFinding(source, 'lockfile-unparseable', 'file', {})];
+      return unparseable('lockfile-unparseable');
     }
-    if (!lock || typeof lock !== 'object') return [newFinding(source, 'lockfile-unparseable', 'file', {})];
-    for (const { pkg, resolved } of lockfileLocations(lock)) {
-      const locator = safe(pkg, 'package');
-      if (typeof resolved !== 'string') {
-        report(locator, 'has a "resolved" value that is not a string');
+    if (!lock || typeof lock !== 'object') return unparseable('lockfile-unparseable');
+    for (const { locator: rawLocator, kind, value } of lockfileLocations(lock)) {
+      const locator = safe(rawLocator, 'package');
+      if (typeof value !== 'string') {
+        report('registry-lockfile-host', locator, `has a "${kind}" value that is not a string`);
         continue;
       }
-      const result = inspectRegistryUrl(resolved, true);
-      if (!result.local) checkHost(locator, 'resolved', result);
+      const result = kind === 'resolved' ? inspectRegistryUrl(value, { allowLocal: true }) : inspectDependencySpec(value);
+      checkHost('registry-lockfile-host', 'lockfile', locator, kind, result);
     }
     return findings;
   }
@@ -634,34 +757,41 @@ function scanRegistryHosts(source, ctx) {
   if (isPackageJson) {
     let manifest;
     try {
-      manifest = JSON.parse(source.text);
+      manifest = JSON.parse(text);
     } catch {
-      return [];
+      return unparseable('manifest-unparseable');
     }
-    const publishConfig = manifest && typeof manifest.publishConfig === 'object' && manifest.publishConfig ? manifest.publishConfig : {};
-    for (const [key, value] of Object.entries(publishConfig)) {
-      if ((key === 'registry' || key.endsWith(':registry')) && typeof value === 'string' && value !== '' && !value.includes('${')) {
-        checkHost(`publishConfig.${safe(key, 'key')}`, 'registry', inspectRegistryUrl(value, false));
+    if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) return unparseable('manifest-unparseable');
+    const publishConfig = manifest.publishConfig && typeof manifest.publishConfig === 'object' ? manifest.publishConfig : {};
+    for (const [key, value] of Object.entries(publishConfig)) configEntry(`publishConfig.${safe(key, 'key')}`, key, value);
+
+    // Specs that name a URL or a git repository are fetched directly, whatever registry npm is configured with.
+    const checkSpec = (locator, spec) => {
+      if (typeof spec === 'string') checkHost('registry-dependency-host', 'lockfile', locator, 'dependency spec', inspectDependencySpec(spec));
+    };
+    for (const field of DEPENDENCY_FIELDS) {
+      const map = manifest[field];
+      if (map && typeof map === 'object' && !Array.isArray(map)) {
+        for (const [dependency, spec] of Object.entries(map)) checkSpec(`${field}.${safe(dependency, 'package')}`, spec);
       }
     }
+    const walkOverrides = (node, prefix) => {
+      for (const [key, spec] of Object.entries(node)) {
+        const locator = `${prefix}.${safe(key, 'package')}`;
+        if (spec && typeof spec === 'object' && !Array.isArray(spec)) walkOverrides(spec, locator);
+        else checkSpec(locator, spec);
+      }
+    };
+    if (manifest.overrides && typeof manifest.overrides === 'object' && !Array.isArray(manifest.overrides)) walkOverrides(manifest.overrides, 'overrides');
     return findings;
   }
 
-  splitLines(source.text).forEach((line, index) => {
-    const text = line.trim();
-    if (text === '' || text.startsWith('#') || text.startsWith(';')) return;
-    const eq = text.indexOf('=');
-    if (eq === -1) return;
-    const key = text.slice(0, eq).trim();
-    const value = text.slice(eq + 1).trim().replace(/^(["'])(.*)\1$/, '$2');
-    if (key.includes('${')) return;
-    if (key === 'registry' || key.endsWith(':registry')) {
-      if (value !== '' && !value.includes('${')) checkHost(index + 1, 'registry', inspectRegistryUrl(value, false));
-    } else if (key.startsWith('//')) {
-      // Credential scopes ("//host/path/:_authToken") name the host the credential is sent to.
-      const scoped = /^\/\/([^/\s]+)\//.exec(key);
-      if (scoped) checkHost(index + 1, 'credential scope', inspectRegistryUrl(`https://${scoped[1]}/`, false));
-    }
+  // Parsed like npm's ini reader: "key = value" lines, quoted keys, "key[]" arrays and inline # or ; comments.
+  splitLines(text).forEach((line, index) => {
+    if (line === '' || /^\s*[;#]/.test(line)) return;
+    const match = /^\[([^\]]*)\]\s*$|^([^=]+)(=(.*))?$/i.exec(line);
+    if (!match || match[1] !== undefined || !match[3]) return;
+    configEntry(index + 1, iniUnsafe(match[2]), iniUnsafe(match[4]));
   });
   return findings;
 }

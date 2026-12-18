@@ -48,13 +48,6 @@
       "host": "*.example.com",
       "scopes": ["config"],
       "reason": "Placeholder feed hosts in example npm configuration such as .npmrc.example"
-    },
-    {
-      "id": "microsoft-cfs-example-config",
-      "host": "packagefeedproxy.microsoft.io",
-      "scopes": ["config"],
-      "pathRegex": "(?:.*/)?\\.npmrc\\.(?:example|sample|template)",
-      "reason": "Approved default feed for Microsoft development environments; may be documented in example configuration only, never in a lockfile or a live committed .npmrc"
     }
   ],
   "builtInIds": [
