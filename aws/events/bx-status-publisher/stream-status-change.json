@@ -1,0 +1,78 @@
+{
+  "Records": [
+    {
+      "eventID": "EXAMPLE-EVENT-ID-1",
+      "eventName": "MODIFY",
+      "eventVersion": "1.1",
+      "eventSource": "aws:dynamodb",
+      "awsRegion": "us-east-1",
+      "dynamodb": {
+        "ApproximateCreationDateTime": 1797467400,
+        "Keys": {
+          "batchId": { "S": "BX-601104-v-0001" }
+        },
+        "NewImage": {
+          "batchId": { "S": "BX-601104-v-0001" },
+          "status": { "S": "RECEIVED" },
+          "version": { "N": "0" },
+          "receivedAt": { "S": "2026-12-17T00:29:00Z" },
+          "updatedAt": { "S": "2026-12-17T00:30:00Z" },
+          "partsValidated": { "N": "1" },
+          "validRecords": { "N": "5" },
+          "invalidRecords": { "N": "0" }
+        },
+        "OldImage": {
+          "batchId": { "S": "BX-601104-v-0001" },
+          "status": { "S": "RECEIVED" },
+          "version": { "N": "0" },
+          "receivedAt": { "S": "2026-12-17T00:29:00Z" },
+          "updatedAt": { "S": "2026-12-17T00:29:00Z" },
+          "partsValidated": { "N": "0" },
+          "validRecords": { "N": "0" },
+          "invalidRecords": { "N": "0" }
+        },
+        "SequenceNumber": "100000000000000000001",
+        "SizeBytes": 310,
+        "StreamViewType": "NEW_AND_OLD_IMAGES"
+      },
+      "eventSourceARN": "arn:aws:dynamodb:us-east-1:ACCOUNT_ID:table/bx-batches/stream/2026-12-17T00:00:00.000"
+    },
+    {
+      "eventID": "EXAMPLE-EVENT-ID-2",
+      "eventName": "MODIFY",
+      "eventVersion": "1.1",
+      "eventSource": "aws:dynamodb",
+      "awsRegion": "us-east-1",
+      "dynamodb": {
+        "ApproximateCreationDateTime": 1797467460,
+        "Keys": {
+          "batchId": { "S": "BX-601104-v-0001" }
+        },
+        "NewImage": {
+          "batchId": { "S": "BX-601104-v-0001" },
+          "status": { "S": "VALIDATED" },
+          "version": { "N": "1" },
+          "receivedAt": { "S": "2026-12-17T00:29:00Z" },
+          "updatedAt": { "S": "2026-12-17T00:31:00Z" },
+          "partsValidated": { "N": "3" },
+          "validRecords": { "N": "10" },
+          "invalidRecords": { "N": "0" }
+        },
+        "OldImage": {
+          "batchId": { "S": "BX-601104-v-0001" },
+          "status": { "S": "RECEIVED" },
+          "version": { "N": "0" },
+          "receivedAt": { "S": "2026-12-17T00:29:00Z" },
+          "updatedAt": { "S": "2026-12-17T00:30:00Z" },
+          "partsValidated": { "N": "3" },
+          "validRecords": { "N": "10" },
+          "invalidRecords": { "N": "0" }
+        },
+        "SequenceNumber": "100000000000000000002",
+        "SizeBytes": 318,
+        "StreamViewType": "NEW_AND_OLD_IMAGES"
+      },
+      "eventSourceARN": "arn:aws:dynamodb:us-east-1:ACCOUNT_ID:table/bx-batches/stream/2026-12-17T00:00:00.000"
+    }
+  ]
+}
