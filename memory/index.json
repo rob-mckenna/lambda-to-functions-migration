@@ -658,5 +658,15 @@
     "status": "active",
     "createdAt": "2026-12-18T03:43:41.471Z",
     "updatedAt": "2026-12-18T03:43:41.471Z"
+  },
+  {
+    "id": "85cf0996-baca-4dfe-b91c-21250652ba5e",
+    "class": "DECISION",
+    "loadGuidance": "ALWAYS",
+    "title": "Guardrail 12 rewording (portable lockfiles)",
+    "path": ".squad\\decisions\\inbox\\rob-mckenna-via-copilot-guardrail-12-rewording-portable-lockfiles-85cf0996.md",
+    "status": "active",
+    "createdAt": "2026-12-18T05:32:41.067Z",
+    "updatedAt": "2026-12-18T05:32:41.067Z"
   }
 ]
