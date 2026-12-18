@@ -688,5 +688,15 @@
     "status": "active",
     "createdAt": "2026-12-18T13:02:35.871Z",
     "updatedAt": "2026-12-18T13:02:35.871Z"
+  },
+  {
+    "id": "aa47a457-ba5d-4a91-a329-2d418122068d",
+    "class": "DECISION",
+    "loadGuidance": "ALWAYS",
+    "title": "PR #97 lead review: approve",
+    "path": ".squad\\decisions\\inbox\\lead-pr-97-lead-review-approve-aa47a457.md",
+    "status": "active",
+    "createdAt": "2026-12-18T14:43:12.662Z",
+    "updatedAt": "2026-12-18T14:43:12.662Z"
   }
 ]
