@@ -12,9 +12,9 @@ export function createHandler(deps, env) {
   const topicArn = env.STATUS_TOPIC_ARN;
 
   // The stream reports when the change was made, in epoch seconds; the clock covers a record that has no time.
-  // A time that is present but not a valid date gives undefined, and the record is skipped.
+  // A time that is present, including null, but not a valid date gives undefined, and the record is skipped.
   const occurredAt = (createdAt) => {
-    if (createdAt === undefined || createdAt === null) return stamp(now());
+    if (createdAt === undefined) return stamp(now());
     const date = new Date(typeof createdAt === 'number' ? createdAt * 1000 : NaN);
     return Number.isNaN(date.getTime()) ? undefined : stamp(date);
   };

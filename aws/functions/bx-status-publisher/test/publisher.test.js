@@ -220,6 +220,7 @@ test('stream records: what each one means for the status topic', () => {
     [withOldImage(modify('RECEIVED', 'VALIDATED'), []), { skip: 'malformed' }],
     [modify('RECEIVED', 'BOGUS'), { skip: 'unknown-status' }],
     [modify('BOGUS', 'VALIDATED'), { skip: 'unknown-status' }],
+    [withOldImage(modify('RECEIVED', 'VALIDATED'), { batchId: { S: BATCH_ID }, status: { N: '1' } }), { skip: 'malformed' }],
     [remove('NOTIFIED', TTL), { batchId: BATCH_ID, status: 'PURGED', previousStatus: 'NOTIFIED' }],
     [remove('BOGUS', TTL), { batchId: BATCH_ID, status: 'PURGED' }],
     [remove('NOTIFIED'), { skip: 'not-expired' }],
@@ -255,6 +256,19 @@ test('an update with no old image is not a status change: nothing is published f
     assert.deepEqual(t.sent.map((body) => [body.batchId, body.status, body.previousStatus]), [[OTHER_ID, 'RELEASED', 'VALIDATED']]);
     assert.deepEqual(t.warnings(), [['Stream record skipped', { eventId: malformed.eventID, reason: 'malformed' }]]);
   }
+});
+
+test('an old status that is there but is not a usable string is never treated as no old status: nothing is published for it, and the change after it still is', async () => {
+  const unusable = [{ N: '4242' }, { NULL: true }, { S: '' }, { M: { leaked: { S: 'VALIDATED' } } }, null, 'VALIDATED'];
+  const records = unusable.map((status, index) => {
+    const record = withOldImage(modify(undefined, 'VALIDATED'), { batchId: { S: BATCH_ID }, status });
+    return { ...record, eventID: `unusable-${index}` };
+  });
+  const t = plain();
+  const real = relabel(modify('VALIDATED', 'RELEASED'), OTHER_ID);
+  await t.handler({ Records: [...records, real] }, {});
+  assert.deepEqual(t.sent.map((body) => [body.batchId, body.status, body.previousStatus]), [[OTHER_ID, 'RELEASED', 'VALIDATED']]);
+  assert.deepEqual(t.warnings(), records.map((record) => ['Stream record skipped', { eventId: record.eventID, reason: 'malformed' }]));
 });
 
 test('an old image that is there but has no status is a change from no status, and is published', async () => {
@@ -298,6 +312,17 @@ test('a record that is not an object, or has an unusable time, is skipped withou
   assert.deepEqual(t.sent.map((body) => [body.status, body.occurredAt]), [['RELEASED', NOW]]);
   const reasons = t.warnings().map(([, fields]) => fields.reason);
   assert.deepEqual(reasons, ['ignored', 'ignored', 'ignored', 'ignored', 'invalid-time', 'invalid-time', 'invalid-time', 'invalid-time']);
+});
+
+test('a creation time that is null is invalid and skipped; only a record with no creation time takes the clock', async () => {
+  const t = plain();
+  const nullTime = modify('RECEIVED', 'VALIDATED');
+  nullTime.dynamodb.ApproximateCreationDateTime = null;
+  const untimed = modify('VALIDATED', 'RELEASED');
+  delete untimed.dynamodb.ApproximateCreationDateTime;
+  await t.handler({ Records: [nullTime, untimed] }, {});
+  assert.deepEqual(t.sent.map((body) => [body.status, body.occurredAt]), [['RELEASED', NOW]]);
+  assert.deepEqual(t.warnings(), [['Stream record skipped', { eventId: nullTime.eventID, reason: 'invalid-time' }]]);
 });
 
 test('an event with no list of records does nothing', async () => {

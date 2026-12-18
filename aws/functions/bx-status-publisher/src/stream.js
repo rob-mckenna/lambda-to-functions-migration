@@ -29,7 +29,9 @@ export function statusChangeOf(record) {
     const batchId = text(stream.NewImage, 'batchId') ?? text(stream.Keys, 'batchId');
     const status = text(stream.NewImage, 'status');
     const previousStatus = text(stream.OldImage, 'status');
-    if (!batchId || !status) return { skip: 'malformed' };
+    // An old status that is there but is not a usable string is not the same as no old status, so it cannot be compared.
+    const oldStatusPresent = stream.OldImage.status !== undefined;
+    if (!batchId || !status || (oldStatusPresent && !previousStatus)) return { skip: 'malformed' };
     if (!STATUSES.has(status) || (previousStatus && !STATUSES.has(previousStatus))) return { skip: 'unknown-status' };
     if (status === previousStatus) return { skip: 'unchanged' };
     return { batchId, status, ...(previousStatus ? { previousStatus } : {}), createdAt };
