@@ -4,10 +4,15 @@ export const PURGED = 'PURGED';
 // DynamoDB marks a record that its TTL process deleted with this service identity.
 const TTL_PRINCIPAL = 'dynamodb.amazonaws.com';
 
+// The statuses a batch moves through; anything else in a stream image is not a batch status.
+export const STATUSES = new Set(['RECEIVED', 'VALIDATED', 'REJECTED', 'RELEASED', 'NOTIFIED', PURGED]);
+
 const text = (image, name) => {
   const value = image?.[name]?.S;
   return typeof value === 'string' && value !== '' ? value : undefined;
 };
+
+const isImage = (image) => typeof image === 'object' && image !== null && !Array.isArray(image);
 
 const isTtlDeletion = (record) => record.userIdentity?.type === 'Service' && record.userIdentity?.principalId === TTL_PRINCIPAL;
 
@@ -19,10 +24,13 @@ export function statusChangeOf(record) {
   const createdAt = stream.ApproximateCreationDateTime;
 
   if (record?.eventName === 'MODIFY') {
+    // The stream carries both images, so a change without either one cannot be compared and is not published.
+    if (!isImage(stream.NewImage) || !isImage(stream.OldImage)) return { skip: 'malformed' };
     const batchId = text(stream.NewImage, 'batchId') ?? text(stream.Keys, 'batchId');
     const status = text(stream.NewImage, 'status');
     const previousStatus = text(stream.OldImage, 'status');
     if (!batchId || !status) return { skip: 'malformed' };
+    if (!STATUSES.has(status) || (previousStatus && !STATUSES.has(previousStatus))) return { skip: 'unknown-status' };
     if (status === previousStatus) return { skip: 'unchanged' };
     return { batchId, status, ...(previousStatus ? { previousStatus } : {}), createdAt };
   }
@@ -30,7 +38,9 @@ export function statusChangeOf(record) {
   if (record?.eventName === 'REMOVE') {
     if (!isTtlDeletion(record)) return { skip: 'not-expired' };
     const batchId = text(stream.OldImage, 'batchId') ?? text(stream.Keys, 'batchId');
-    const previousStatus = text(stream.OldImage, 'status');
+    const reported = text(stream.OldImage, 'status');
+    // The deletion is proven by the identity, so a status that is not a known one is left out rather than blocking the purge.
+    const previousStatus = STATUSES.has(reported) ? reported : undefined;
     if (!batchId) return { skip: 'malformed' };
     return { batchId, status: PURGED, ...(previousStatus ? { previousStatus } : {}), createdAt };
   }

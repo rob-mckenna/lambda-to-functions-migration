@@ -9,6 +9,10 @@ It reads the change stream of the batches table. For each record it compares the
 - A `REMOVE` record that DynamoDB's time-to-live process deleted (user identity type `Service`, principal
   `dynamodb.amazonaws.com`) publishes `PURGED`, with the status the batch had when it expired. A `REMOVE` record from any
   other source is not an expiry and is skipped with a warning.
+- A record that cannot be trusted is skipped with a warning and does not fail the batch: a `MODIFY` record without both
+  images, a status that is not one of the batch statuses (`RECEIVED`, `VALIDATED`, `REJECTED`, `RELEASED`, `NOTIFIED`,
+  `PURGED`), or a creation time that is present but not a valid date. A record with no creation time is stamped with the
+  current time. An expiry whose old status is not a batch status is still published, without `previousStatus`.
 
 Records are published in stream order. If a publish fails, the invocation fails and the stream delivers the whole batch
 again, so a status event can be delivered more than once and subscribers must tolerate that.

@@ -25,6 +25,8 @@ const modify = (from, to, seconds = Date.parse(NOW) / 1000) => ({
   dynamodb: { ApproximateCreationDateTime: seconds, Keys: { batchId: { S: BATCH_ID } }, OldImage: image(from), NewImage: image(to), StreamViewType: 'NEW_AND_OLD_IMAGES' },
 });
 const counterOnly = (status) => modify(status, status);
+const withoutOldImage = (record) => ({ ...record, dynamodb: { ...record.dynamodb, OldImage: undefined } });
+const withOldImage = (record, OldImage) => ({ ...record, dynamodb: { ...record.dynamodb, OldImage } });
 const remove = (status, userIdentity) => ({
   eventID: 'remove-1',
   eventName: 'REMOVE',
@@ -212,7 +214,14 @@ test('stream records: what each one means for the status topic', () => {
     [counterOnly('RECEIVED'), { skip: 'unchanged' }],
     [modify(undefined, 'RECEIVED'), { batchId: BATCH_ID, status: 'RECEIVED' }],
     [{ ...modify('RECEIVED', 'VALIDATED'), dynamodb: { OldImage: image('RECEIVED') } }, { skip: 'malformed' }],
+    [withoutOldImage(modify('RECEIVED', 'VALIDATED')), { skip: 'malformed' }],
+    [withOldImage(modify('RECEIVED', 'VALIDATED'), null), { skip: 'malformed' }],
+    [withOldImage(modify('RECEIVED', 'VALIDATED'), 'RECEIVED'), { skip: 'malformed' }],
+    [withOldImage(modify('RECEIVED', 'VALIDATED'), []), { skip: 'malformed' }],
+    [modify('RECEIVED', 'BOGUS'), { skip: 'unknown-status' }],
+    [modify('BOGUS', 'VALIDATED'), { skip: 'unknown-status' }],
     [remove('NOTIFIED', TTL), { batchId: BATCH_ID, status: 'PURGED', previousStatus: 'NOTIFIED' }],
+    [remove('BOGUS', TTL), { batchId: BATCH_ID, status: 'PURGED' }],
     [remove('NOTIFIED'), { skip: 'not-expired' }],
     [{ eventName: 'INSERT', dynamodb: {} }, { skip: 'ignored' }],
     [undefined, { skip: 'ignored' }],
@@ -221,4 +230,78 @@ test('stream records: what each one means for the status topic', () => {
     const { createdAt, ...change } = statusChangeOf(record);
     assert.deepEqual(change, expected, JSON.stringify(record));
   }
+});
+
+// Handler runs with plain doubles, to check what is sent and what is logged for records the function must not publish.
+function plain() {
+  const sent = [];
+  const logged = [];
+  const log = (level) => (message, fields) => logged.push([level, message, fields]);
+  const logger = { debug: log('DEBUG'), info: log('INFO'), warn: log('WARN'), error: log('ERROR') };
+  const sns = { send: async (command) => { sent.push(JSON.parse(command.input.Message)); return {}; } };
+  const handler = createHandler({ sns, logger, now: () => new Date(NOW) }, { STATUS_TOPIC_ARN: 'topic' });
+  const warnings = () => logged.filter(([level]) => level === 'WARN').map(([, message, fields]) => [message, fields]);
+  return { sent, logged, handler, warnings };
+}
+
+const OTHER_ID = 'BX-601104-v-0002';
+const relabel = (record, batchId) => JSON.parse(JSON.stringify(record).replaceAll(BATCH_ID, batchId));
+
+test('an update with no old image is not a status change: nothing is published for it, and the change after it still is', async () => {
+  for (const malformed of [withoutOldImage(modify('RECEIVED', 'VALIDATED')), withOldImage(modify('RECEIVED', 'VALIDATED'), null), withOldImage(modify('RECEIVED', 'VALIDATED'), 'RECEIVED')]) {
+    const t = plain();
+    const real = relabel(modify('VALIDATED', 'RELEASED'), OTHER_ID);
+    await t.handler({ Records: [malformed, real] }, {});
+    assert.deepEqual(t.sent.map((body) => [body.batchId, body.status, body.previousStatus]), [[OTHER_ID, 'RELEASED', 'VALIDATED']]);
+    assert.deepEqual(t.warnings(), [['Stream record skipped', { eventId: malformed.eventID, reason: 'malformed' }]]);
+  }
+});
+
+test('an old image that is there but has no status is a change from no status, and is published', async () => {
+  const t = plain();
+  await t.handler({ Records: [modify(undefined, 'RECEIVED')] }, {});
+  assert.deepEqual(t.sent.map((body) => [body.status, 'previousStatus' in body]), [['RECEIVED', false]]);
+});
+
+test('an expired batch whose stream record has only the keys is still published as PURGED, with no previous status', async () => {
+  const t = plain();
+  const expired = relabel(remove('NOTIFIED', TTL), OTHER_ID);
+  delete expired.dynamodb.OldImage;
+  const change = modify('RECEIVED', 'VALIDATED');
+  await t.handler({ Records: [expired, change] }, {});
+  assert.deepEqual(t.sent.map((body) => [body.batchId, body.status, body.previousStatus]), [[OTHER_ID, 'PURGED', undefined], [BATCH_ID, 'VALIDATED', 'RECEIVED']]);
+  assert.equal('previousStatus' in t.sent[0], false);
+});
+
+test('a status that is not a batch status is never published, as attribute or in the body; the next record is', async () => {
+  const t = plain();
+  const odd = ['BOGUS', 'validated', 'VALIDATED\n', 'x'.repeat(300)];
+  const records = [...odd.map((status) => modify('RECEIVED', status)), modify('BOGUS', 'RELEASED'), modify('VALIDATED', 'RELEASED')];
+  await t.handler({ Records: records }, {});
+  assert.deepEqual(t.sent.map((body) => [body.status, body.previousStatus]), [['RELEASED', 'VALIDATED']]);
+  assert.equal(t.warnings().length, odd.length + 1);
+  assert.ok(t.warnings().every(([message, fields]) => message === 'Stream record skipped' && fields.reason === 'unknown-status' && Object.keys(fields).join() === 'eventId,reason'));
+});
+
+test('an expiry whose old status is not a batch status is published without it', async () => {
+  const t = plain();
+  await t.handler({ Records: [remove('BOGUS', TTL)] }, {});
+  assert.deepEqual(t.sent.map((body) => [body.status, 'previousStatus' in body]), [['PURGED', false]]);
+});
+
+test('a record that is not an object, or has an unusable time, is skipped without failing the batch', async () => {
+  const t = plain();
+  const withTime = (seconds, status) => modify('VALIDATED', status, seconds);
+  const records = [null, undefined, 'record', 7, withTime(Number.NaN, 'RELEASED'), withTime(Infinity, 'RELEASED'), withTime(1e20, 'RELEASED'), withTime('1766000000', 'RELEASED'), withTime(Date.parse(NOW) / 1000, 'RELEASED')];
+  const result = await t.handler({ Records: records }, {});
+  assert.equal(result, undefined);
+  assert.deepEqual(t.sent.map((body) => [body.status, body.occurredAt]), [['RELEASED', NOW]]);
+  const reasons = t.warnings().map(([, fields]) => fields.reason);
+  assert.deepEqual(reasons, ['ignored', 'ignored', 'ignored', 'ignored', 'invalid-time', 'invalid-time', 'invalid-time', 'invalid-time']);
+});
+
+test('an event with no list of records does nothing', async () => {
+  const t = plain();
+  for (const event of [undefined, null, {}, { Records: null }, { Records: 'x' }]) assert.equal(await t.handler(event, {}), undefined);
+  assert.equal(t.sent.length, 0);
 });

@@ -12,15 +12,20 @@ export function createHandler(deps, env) {
   const topicArn = env.STATUS_TOPIC_ARN;
 
   // The stream reports when the change was made, in epoch seconds; the clock covers a record that has no time.
-  const occurredAt = (createdAt) => stamp(typeof createdAt === 'number' ? new Date(createdAt * 1000) : now());
+  // A time that is present but not a valid date gives undefined, and the record is skipped.
+  const occurredAt = (createdAt) => {
+    if (createdAt === undefined || createdAt === null) return stamp(now());
+    const date = new Date(typeof createdAt === 'number' ? createdAt * 1000 : NaN);
+    return Number.isNaN(date.getTime()) ? undefined : stamp(date);
+  };
 
-  async function publish(change) {
+  async function publish(change, at) {
     const body = {
       schemaVersion: SCHEMA_VERSION,
       batchId: change.batchId,
       status: change.status,
       ...(change.previousStatus ? { previousStatus: change.previousStatus } : {}),
-      occurredAt: occurredAt(change.createdAt),
+      occurredAt: at,
     };
     await sns.send(new PublishCommand({
       TopicArn: topicArn,
@@ -32,18 +37,25 @@ export function createHandler(deps, env) {
   }
 
   return async (event, _context) => {
-    for (const record of event.Records ?? []) {
+    const records = Array.isArray(event?.Records) ? event.Records : [];
+    for (const record of records) {
+      const eventId = record?.eventID;
       const change = statusChangeOf(record);
       if (change.skip) {
         if (change.skip === 'unchanged') {
-          logger.debug('Status did not change', { eventId: record.eventID });
+          logger.debug('Status did not change', { eventId });
         } else {
-          logger.warn('Stream record skipped', { eventId: record.eventID, reason: change.skip });
+          logger.warn('Stream record skipped', { eventId, reason: change.skip });
         }
         continue;
       }
+      const at = occurredAt(change.createdAt);
+      if (!at) {
+        logger.warn('Stream record skipped', { eventId, reason: 'invalid-time' });
+        continue;
+      }
       try {
-        await publish(change);
+        await publish(change, at);
       } catch (error) {
         // The error ends the invocation, so the stream delivers the whole batch again, in order.
         logger.error('Status event publish failed', { batchId: change.batchId, status: change.status, errorName: error?.name });
