@@ -234,15 +234,19 @@ systems. Local files that git ignores (a real `.npmrc`) are not scanned.
   credentials in the URL, network shares (`file://host/...`, `\\host\share`), values with no host (for example
   `owner/repo`) and values that are not strings. **Git dependencies in a lockfile are rejected**, because npm fetches
   them from the named git host and not from the configured registry. Entries with no `resolved` are checked through
-  their `version` and dependency specs when those are URLs. An unparseable lockfile fails as `lockfile-unparseable`.
+  their `version` and dependency specs when those are URLs. A lockfile that is not a JSON object fails as
+  `lockfile-unparseable`.
 - `package.json`: `dependencies`, `devDependencies`, `optionalDependencies`, `peerDependencies` and `overrides` specs
   that name a URL, a tarball or a git repository are checked like lockfile URLs (`registry-dependency-host`).
-  Version ranges, tags, `npm:` aliases, `workspace:` and local `file:` paths pass. An unparseable `package.json`
-  fails as `manifest-unparseable`.
+  Version ranges, tags, `npm:` aliases, `workspace:` and local `file:` paths pass, and so does an override
+  reference to a direct dependency (`"$name"`), whose own spec is checked. A reference to a package that is not a
+  direct dependency fails. An unparseable `package.json` fails as `manifest-unparseable`.
 - Config: `.npmrc` and `.npmrc.*` (`registry`, `@scope:registry` and `//host[/path/]:` credential scopes), and
   `publishConfig` in `package.json`, read the way npm reads them: inline `#` and `;` comments, quoted keys and `key[]`
-  arrays are handled. A `${NAME}` placeholder skips the check only when the host itself is a placeholder (or the whole
-  value is one); a literal host is always checked. Credential values (`_authToken`, `_auth`, `_password`,
+  arrays are handled. A `${NAME}` placeholder skips the check only when the host name itself is a placeholder (or the
+  whole value is one, or a placeholder is followed by a path); a literal host is always checked, whatever
+  placeholders appear in the scheme, user info, port or path. A placeholder directly followed by literal text other
+  than a path fails as unverifiable. Credential values (`_authToken`, `_auth`, `_password`,
   `username`) must be a `${NAME}` placeholder, never a literal. Yarn and pnpm configuration and lockfiles are not
   scanned.
 - Output: `<file>:<package path or line> [<rule>] <what> uses host <host>, which is not in the registry allowlist`.

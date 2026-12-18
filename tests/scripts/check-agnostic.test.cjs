@@ -919,6 +919,12 @@ test('registry guard: look-alike, port, protocol, credential and host-less resol
   write(dir, 'package-lock.json', '{ not json');
   git(dir, 'add', '-A');
   assert.deepEqual(hits(runCheck(dir)), ['package-lock.json:file [lockfile-unparseable]']);
+
+  for (const content of ['[]', '[{"packages":{}}]', 'null', '"text"', '42']) {
+    write(dir, 'package-lock.json', `${content}\n`);
+    git(dir, 'add', '-A');
+    assert.deepEqual(hits(runCheck(dir)), ['package-lock.json:file [lockfile-unparseable]'], content);
+  }
 });
 
 test('registry guard: lockfile entries without resolved are checked through their spec', (t) => {
@@ -959,6 +965,17 @@ test('registry guard: .npmrc is parsed like npm does; hosts are checked even whe
     `//${NPMJS}/:_authToken=`,
     `; registry=https://${DENIED_HOST}/`,
     '[section]',
+    `//${DENIED_HOST}:\${PORT}/:_authToken=\${NPM_TOKEN}`,
+    `//${DENIED_HOST}:\${PORT}/org/:_authToken=\${NPM_TOKEN}`,
+    `registry=https://${DENIED_HOST}:\${PORT}/npm/`,
+    `registry=\${HTTPS}//${DENIED_HOST}/npm/`,
+    `registry=\${HTTPS}${DENIED_HOST}/npm/`,
+    `//${NPMJS}:\${PORT}/:_authToken=\${NPM_TOKEN}`,
+    '//${FEED_HOST}:${PORT}/:_authToken=${NPM_TOKEN}',
+    'registry=https://${FEED_HOST}:${PORT}/npm/',
+    `registry=\${HTTPS}//${NPMJS}/`,
+    'registry=${HTTPS}//${FEED_HOST}/npm/',
+    'registry=${NPM_REGISTRY}/npm/',
   ];
   const dir = makeRepo(t, {
     '.npmrc.example': exampleConfig,
@@ -985,6 +1002,11 @@ test('registry guard: .npmrc is parsed like npm does; hosts are checked even whe
     `bad/.npmrc:10 [registry-config-host] ${literal('_auth')}`,
     `bad/.npmrc:11 [registry-config-host] ${literal('_password')}`,
     `bad/.npmrc:12 [registry-config-host] ${literal('username')}`,
+    `bad/.npmrc:21 [registry-config-host] ${notAllowed('credential scope')}`,
+    `bad/.npmrc:22 [registry-config-host] ${notAllowed('credential scope')}`,
+    `bad/.npmrc:23 [registry-config-host] ${notAllowed('registry')}`,
+    `bad/.npmrc:24 [registry-config-host] ${notAllowed('registry')}`,
+    `bad/.npmrc:25 [registry-config-host] registry ${NOT_A_URL}`,
     `cased/.NPMRC:1 [registry-config-host] ${notAllowed('registry')}`,
     `tools/.npmrc.example:1 [registry-config-host] ${literal('_authToken')}`,
     `tools/.npmrc.sample:1 [registry-config-host] ${notAllowed('registry')}`,
@@ -1019,12 +1041,16 @@ test('registry guard: publishConfig is parsed like .npmrc; the neutral registry 
       'other:registry': `https://${DENIED_HOST}/\${FEED_PATH}/`,
       [`//${DENIED_HOST}/:_authToken`]: '${NPM_TOKEN}',
       [`//${NPMJS}/:_authToken`]: 'literal-value',
+      'third:registry': `\${HTTPS}//${DENIED_HOST}/npm/`,
+      [`//${DENIED_HOST}:\${PORT}/org/:_authToken`]: '${NPM_TOKEN}',
     }),
   });
 
   const result = runCheck(dir);
   assert.equal(result.status, 1, output(result));
   assert.deepEqual(hits(result).sort(), [
+    `bad/package.json:publishConfig.//${DENIED_HOST}:\${PORT}/org/:_authToken [registry-config-host] credential scope uses host ${DENIED_HOST}, which is not in the registry allowlist`,
+    `bad/package.json:publishConfig.third:registry [registry-config-host] registry uses host ${DENIED_HOST}, which is not in the registry allowlist`,
     `bad/package.json:publishConfig.//${NPMJS}/:_authToken [registry-config-host] credential _authToken has a literal value; reference an environment variable with a \${NAME} placeholder`,
     `bad/package.json:publishConfig.//${DENIED_HOST}/:_authToken [registry-config-host] credential scope uses host ${DENIED_HOST}, which is not in the registry allowlist`,
     `bad/package.json:publishConfig.@org:registry [registry-config-host] registry uses host ${DENIED_HOST}, which is not in the registry allowlist`,
@@ -1037,16 +1063,16 @@ test('registry guard: package.json dependency specs that name a URL or git host 
   const manifest = (fields) => `${JSON.stringify({ name: 'fixture', version: '0.0.0', ...fields })}\n`;
   const dir = makeRepo(t, {
     'ok/package.json': manifest({
-      dependencies: { range: '^1.0.0', tag: 'latest', alias: 'npm:other@^2.0.0', local: 'file:../local', relative: '../other', workspace: 'workspace:*' },
+      dependencies: { range: '^1.0.0', tag: 'latest', alias: 'npm:other@^2.0.0', local: 'file:../local', relative: '../other', workspace: 'workspace:*', '@demo/color': 'file:../color' },
       devDependencies: { tarball: tarball(NPMJS, 'tarball') },
-      overrides: { range: '1.2.3', nested: { deep: '^2.0.0' } },
+      overrides: { range: '1.2.3', nested: { deep: '^2.0.0' }, '@demo/color': '$@demo/color', 'left@^1': { '@demo/color': '$@demo/color', range: '$range' } },
     }),
     'bad/package.json': manifest({
       dependencies: { byUrl: tarball(DENIED_HOST, 'by-url'), byGit: `git+https://${DENIED_HOST}/by-git.git`, onGithub: 'github:someone/repo', short: 'someone/repo' },
       devDependencies: { plain: `http://${NPMJS}/plain/-/plain-1.0.0.tgz` },
       optionalDependencies: { unc: 'file://fileserver/share/pkg.tgz', share: '\\\\fileserver\\share\\pkg.tgz' },
       peerDependencies: { viaGit: `git+ssh://${DENIED_HOST}/peer.git` },
-      overrides: { top: tarball(DENIED_HOST, 'top'), nested: { deep: tarball(DENIED_HOST, 'deep') } },
+      overrides: { top: tarball(DENIED_HOST, 'top'), nested: { deep: tarball(DENIED_HOST, 'deep') }, '@demo/color': '$@demo/missing', viaRef: '$byUrl', scoped: 'someone/repo' },
     }),
     'broken/package.json': '{ not json',
   });
@@ -1062,7 +1088,9 @@ test('registry guard: package.json dependency specs that name a URL or git host 
     `bad/package.json:devDependencies.plain [registry-dependency-host] dependency spec uses protocol http: (host ${NPMJS}); only https is allowed`,
     `bad/package.json:optionalDependencies.share [registry-dependency-host] dependency spec is a network share path, so it cannot be matched to an authorized registry host`,
     'bad/package.json:optionalDependencies.unc [registry-dependency-host] dependency spec is a file: link to another host, so it cannot be matched to an authorized registry host',
+    `bad/package.json:overrides.@demo/color [registry-dependency-host] dependency spec is an override reference to a package that is not a direct dependency, so it cannot be matched to an authorized registry host`,
     `bad/package.json:overrides.nested.deep [registry-dependency-host] ${notAllowed(DENIED_HOST)}`,
+    'bad/package.json:overrides.scoped [registry-dependency-host] dependency spec is a git shorthand, so it cannot be matched to an authorized registry host',
     `bad/package.json:overrides.top [registry-dependency-host] ${notAllowed(DENIED_HOST)}`,
     `bad/package.json:peerDependencies.viaGit [registry-dependency-host] ${notAllowed(DENIED_HOST)}`,
     'broken/package.json:file [manifest-unparseable]',

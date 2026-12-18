@@ -552,6 +552,31 @@ function registryHostAllowed(host, scope, relativePath, entries) {
 
 const isNetworkSharePath = (value) => /^(?:\\\\|\/\/)/.test(value);
 
+// Every ${...} placeholder becomes one MASK character, so that separators inside a placeholder are not taken for
+// URL syntax and a literal host next to a placeholder can still be told apart from an unknown one.
+const MASK = '\u0001';
+const maskPlaceholders = (value) => value.replaceAll(MASK, '\uFFFD').replace(/\$\{[^}]*\}/g, MASK);
+
+// Takes the masked authority of a URL or credential scope. Only a placeholder in the host name leaves the host
+// unknown; a placeholder in the port or user info does not, so a literal host is always checked. User info is never
+// returned, so it can never be printed.
+function inspectAuthority(authority) {
+  const at = authority.lastIndexOf('@');
+  const credentials = at !== -1;
+  const hostAndPort = authority.slice(at + 1);
+  const bracketed = /^(\[[^\]]*\])(?::(.*))?$/.exec(hostAndPort);
+  const colon = hostAndPort.lastIndexOf(':');
+  const hostname = bracketed ? bracketed[1] : colon === -1 ? hostAndPort : hostAndPort.slice(0, colon);
+  const port = bracketed ? bracketed[2] : colon === -1 ? undefined : hostAndPort.slice(colon + 1);
+  if (hostname.includes(MASK)) return { unknown: true, credentials };
+  try {
+    const url = new URL(`https://${hostname}${port === undefined || port.includes(MASK) ? '' : `:${port}`}/`);
+    return { host: url.host.toLowerCase(), credentials };
+  } catch {
+    return { problem: NOT_A_URL };
+  }
+}
+
 // Returns { local: true } for links that stay on this machine (file: without a host, ./ and ../ paths) when allowLocal
 // is set, { problem } when no host can be determined, { unknown: true } when the host itself is an environment
 // placeholder (allowPlaceholder), otherwise { host, protocol, credentials }. User info is never returned, so it can
@@ -570,19 +595,17 @@ function inspectRegistryUrl(raw, { allowLocal = false, allowPlaceholder = false 
     if (/^\.{1,2}[\\/]/.test(value)) return { local: true };
   }
   if (allowPlaceholder && ENV_PLACEHOLDER.test(value)) {
-    // Only a placeholder in the host position leaves the host unknown; a literal host is still checked.
-    const parts = /^([^/\\?#:]*):\/\/([^/\\?#]*)/.exec(value);
-    if (!parts) return value.startsWith('${') ? { unknown: true } : { problem: NOT_A_URL };
-    const at = parts[2].lastIndexOf('@');
-    const credentials = at !== -1;
-    const hostPart = parts[2].slice(at + 1);
-    if (ENV_PLACEHOLDER.test(hostPart)) return { unknown: true, credentials };
-    try {
-      const url = new URL(`https://${hostPart}/`);
-      return { host: url.host.toLowerCase(), protocol: ENV_PLACEHOLDER.test(parts[1]) ? '' : `${parts[1].toLowerCase()}:`, credentials };
-    } catch {
-      return { problem: NOT_A_URL };
+    // The scheme may itself be a placeholder ("${HTTPS}//host/"); the host after it is still checked.
+    const masked = maskPlaceholders(value);
+    const parts = /^([^/\\?#]*)\/\/([^/\\?#]*)/.exec(masked);
+    if (!parts) {
+      // Nothing but a placeholder, or a placeholder followed by a path, names no literal host.
+      return /^\u0001+(?:$|[/?#])/.test(masked) ? { unknown: true } : { problem: NOT_A_URL };
     }
+    const scheme = parts[1].includes(MASK) ? undefined : /^([A-Za-z][A-Za-z0-9+.-]*):$/.exec(parts[1]);
+    if (!parts[1].includes(MASK) && !scheme) return { problem: NOT_A_URL };
+    const authority = inspectAuthority(parts[2]);
+    return authority.host ? { ...authority, protocol: scheme ? `${scheme[1].toLowerCase()}:` : '' } : authority;
   }
   let url;
   try {
@@ -714,12 +737,10 @@ function scanRegistryHosts(source, ctx) {
     };
     if (key.startsWith('//')) {
       // "//host[:port][/path/]:_authToken" names the registry host the credential is sent to; the path is optional.
-      const rest = key.slice(2);
+      const rest = maskPlaceholders(key).slice(2);
       const named = /^(.*):([^:/\]]*)$/.exec(rest);
       const authority = (named ? named[1] : rest).split('/')[0];
-      if (!ENV_PLACEHOLDER.test(authority)) {
-        checkHost(ruleId, 'config', locator, 'credential scope', authority === '' ? { problem: NOT_A_URL } : inspectRegistryUrl(`https://${authority}/`));
-      }
+      checkHost(ruleId, 'config', locator, 'credential scope', authority === '' ? { problem: NOT_A_URL } : inspectAuthority(authority));
       if (named && CREDENTIAL_KEYS.has(named[2].toLowerCase())) requirePlaceholder(named[2]);
       return;
     }
@@ -727,7 +748,7 @@ function scanRegistryHosts(source, ctx) {
     if (CREDENTIAL_KEYS.has(lowered)) return requirePlaceholder(key);
     const isRegistryKey = /(?:^|:)registry$/.test(lowered.replace(/\$\{[^}]*\}/g, ''));
     // A key that is itself a placeholder could expand to a registry key, so a literal URL host is still checked.
-    const maybeRegistry = ENV_PLACEHOLDER.test(key) && /^[^/\\?#:]*:\/\//.test(value);
+    const maybeRegistry = ENV_PLACEHOLDER.test(key) && /^(?:[^/\\?#:\u0001]*:|[^/\\?#]*\u0001[^/\\?#]*)\/\//.test(maskPlaceholders(value));
     if ((isRegistryKey || maybeRegistry) && value !== '') {
       checkHost(ruleId, 'config', locator, 'registry', inspectRegistryUrl(value, { allowPlaceholder: true }));
     }
@@ -741,7 +762,7 @@ function scanRegistryHosts(source, ctx) {
     } catch {
       return unparseable('lockfile-unparseable');
     }
-    if (!lock || typeof lock !== 'object') return unparseable('lockfile-unparseable');
+    if (!lock || typeof lock !== 'object' || Array.isArray(lock)) return unparseable('lockfile-unparseable');
     for (const { locator: rawLocator, kind, value } of lockfileLocations(lock)) {
       const locator = safe(rawLocator, 'package');
       if (typeof value !== 'string') {
@@ -778,8 +799,18 @@ function scanRegistryHosts(source, ctx) {
     const walkOverrides = (node, prefix) => {
       for (const [key, spec] of Object.entries(node)) {
         const locator = `${prefix}.${safe(key, 'package')}`;
-        if (spec && typeof spec === 'object' && !Array.isArray(spec)) walkOverrides(spec, locator);
-        else checkSpec(locator, spec);
+        if (spec && typeof spec === 'object' && !Array.isArray(spec)) {
+          walkOverrides(spec, locator);
+        } else if (typeof spec === 'string' && spec.startsWith('$')) {
+          // "$name" points at a direct dependency of this package; that dependency's own spec is checked above.
+          const declared = DEPENDENCY_FIELDS.some((field) => {
+            const map = manifest[field];
+            return map && typeof map === 'object' && !Array.isArray(map) && Object.hasOwn(map, spec.slice(1));
+          });
+          if (!declared) report('registry-dependency-host', locator, 'dependency spec is an override reference to a package that is not a direct dependency, so it cannot be matched to an authorized registry host');
+        } else {
+          checkSpec(locator, spec);
+        }
       }
     };
     if (manifest.overrides && typeof manifest.overrides === 'object' && !Array.isArray(manifest.overrides)) walkOverrides(manifest.overrides, 'overrides');
