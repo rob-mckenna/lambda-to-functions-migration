@@ -193,8 +193,11 @@ with Terraform and GitHub Actions, with a central platform team that owns the Az
     Node.js, Java, Maven, the Functions extension bundle and every SDK. Build-time tools used only to build the
     lab (Squad and anything like it) are recorded the same way in `docs/build/versions-build.md`, which the
     participant edition excludes (N-10). Lockfiles are committed.
-12. **Restricted package feeds are first-class.** Nothing hard-codes a public registry. Ship `.npmrc.example`
-    and `maven-settings.example.xml`. Lab tooling (`labcheck`, the data generator, the inventory tool) uses
+12. **Restricted package feeds are first-class.** No committed file forces installs to a public registry.
+    Committed npm lockfiles name `registry.npmjs.org` only as a neutral reference, which npm's default
+    `replace-registry-host=npmjs` redirects to the configured registry (issue #93). Registries, private feeds and
+    credentials are set only in local, uncommitted config. Ship `.npmrc.example` (placeholder hosts only) and
+    `maven-settings.example.xml`. Lab tooling (`labcheck`, the data generator, the inventory tool) uses
     Node.js built-ins only — no third-party packages.
 13. **Both Copilot clients.** Every participant step works in Copilot CLI and in VS Code agent mode; where they
     differ, the lab shows both.

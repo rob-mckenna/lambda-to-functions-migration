@@ -31,8 +31,8 @@ repository server `azure`.
 ### Terraform server (optional, local-only)
 
 `SQUAD_BOOTSTRAP.md` §14 lists the HashiCorp Terraform MCP server as optional. The repository doesn't commit it:
-guardrail 12 says nothing hard-codes a public registry, and a container image reference in `.mcp.json` names a
-registry host. A maintainer who wants it adds it to their own user-level configuration
+guardrail 12 says no committed file forces installs to a public registry, and a container image reference in
+`.mcp.json` names a registry host. A maintainer who wants it adds it to their own user-level configuration
 (`$COPILOT_HOME/mcp-config.json`, default `~/.copilot/mcp-config.json`), or with `copilot mcp add`, never to the
 workspace `.mcp.json`:
 
