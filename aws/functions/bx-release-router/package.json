@@ -1,0 +1,29 @@
+{
+  "name": "bx-release-router",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Releases a validated batch: writes the release manifest, marks the batch RELEASED and hands the notification to the sender. AWS Lambda function, Node.js (TypeScript, bundled with esbuild).",
+  "license": "MIT",
+  "main": "src/index.ts",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "esbuild src/index.ts --bundle --platform=node --target=es2022 --sourcemap --outfile=build/index.js",
+    "test": "tsc --noEmit && node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test \"test/*.test.ts\""
+  },
+  "dependencies": {
+    "@aws-lambda-powertools/logger": "2.37.0",
+    "@aws-sdk/client-dynamodb": "3.1188.0",
+    "@aws-sdk/client-lambda": "3.1188.0",
+    "@aws-sdk/client-s3": "3.1188.0",
+    "@aws-sdk/lib-dynamodb": "3.1188.0"
+  },
+  "devDependencies": {
+    "@types/node": "22.19.21",
+    "bx-test-support": "file:../../test-support/node",
+    "esbuild": "0.21.5",
+    "typescript": "5.9.3"
+  }
+}
