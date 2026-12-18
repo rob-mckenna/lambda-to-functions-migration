@@ -648,5 +648,15 @@
     "status": "active",
     "createdAt": "2026-12-17T23:10:00.051Z",
     "updatedAt": "2026-12-17T23:10:00.051Z"
+  },
+  {
+    "id": "5bd55ff6-1693-4e71-9e39-e9f0181eefd6",
+    "class": "DECISION",
+    "loadGuidance": "ALWAYS",
+    "title": "Neutral wording for internal package infrastructure in public text",
+    "path": ".squad\\decisions\\inbox\\rob-mckenna-via-copilot-neutral-wording-for-internal-package-infrastructure-in-public-te-5bd55ff6.md",
+    "status": "active",
+    "createdAt": "2026-12-18T03:43:41.471Z",
+    "updatedAt": "2026-12-18T03:43:41.471Z"
   }
 ]
