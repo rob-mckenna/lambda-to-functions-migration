@@ -668,5 +668,15 @@
     "status": "active",
     "createdAt": "2026-12-18T05:32:41.067Z",
     "updatedAt": "2026-12-18T05:32:41.067Z"
+  },
+  {
+    "id": "0e9ff098-cc9c-46f9-b6e3-655b6f46bd29",
+    "class": "DECISION",
+    "loadGuidance": "ALWAYS",
+    "title": "PR #94 lead re-review: approve at 03fe880",
+    "path": ".squad\\decisions\\inbox\\lead-pr-94-lead-re-review-approve-at-03fe880-0e9ff098.md",
+    "status": "active",
+    "createdAt": "2026-12-18T05:41:57.117Z",
+    "updatedAt": "2026-12-18T05:41:57.117Z"
   }
 ]
