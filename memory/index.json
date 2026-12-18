@@ -698,5 +698,15 @@
     "status": "active",
     "createdAt": "2026-12-18T14:43:12.662Z",
     "updatedAt": "2026-12-18T14:43:12.662Z"
+  },
+  {
+    "id": "fcfe9b33-cb32-4ba9-8c23-30172981ae3d",
+    "class": "DECISION",
+    "loadGuidance": "ALWAYS",
+    "title": "PR #98 bx-status-publisher Lead review: APPROVE",
+    "path": ".squad\\decisions\\inbox\\lead-pr-98-bx-status-publisher-lead-review-approve-fcfe9b33.md",
+    "status": "active",
+    "createdAt": "2026-12-18T15:05:45.353Z",
+    "updatedAt": "2026-12-18T15:05:45.353Z"
   }
 ]
