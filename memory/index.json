@@ -678,5 +678,15 @@
     "status": "active",
     "createdAt": "2026-12-18T05:41:57.117Z",
     "updatedAt": "2026-12-18T05:41:57.117Z"
+  },
+  {
+    "id": "b927c57f-f8dd-4827-a7bc-e2f4d370dd8b",
+    "class": "DECISION",
+    "loadGuidance": "ALWAYS",
+    "title": "PR #94 lead re-review round 2: approve at f168143",
+    "path": ".squad\\decisions\\inbox\\lead-pr-94-lead-re-review-round-2-approve-at-f168143-b927c57f.md",
+    "status": "active",
+    "createdAt": "2026-12-18T13:02:35.871Z",
+    "updatedAt": "2026-12-18T13:02:35.871Z"
   }
 ]
