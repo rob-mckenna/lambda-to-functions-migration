@@ -277,6 +277,36 @@ jobs:
           if [ -n "$RANGE" ]; then args+=(--commit-range "$RANGE"); fi
           node scripts/check-agnostic "${args[@]}"
 
+  # Committed lockfiles name registry.npmjs.org. This job proves, for each supported Node and npm, that `npm ci` sends
+  # the tarball requests to the configured registry (replace-registry-host=npmjs, the default) and that
+  # replace-registry-host=never goes to the host written in the lockfile. See scripts/verify-npm-registry-hosts.cjs.
+  npm-registry-hosts:
+    name: npm registry hosts (Node ${{ matrix.node }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['20', '22', '24.24.0']
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+
+      - name: Show the Node and npm versions
+        run: |
+          node --version
+          npm --version
+
+      - name: Verify npm ci request hosts against the public registry
+        run: node scripts/verify-npm-registry-hosts.cjs --project aws/functions/bx-record-validator --contrast
+
   terraform:
     name: Terraform fmt and validate
     runs-on: ubuntu-24.04
@@ -530,6 +560,7 @@ jobs:
       - markdown-lint
       - link-check
       - check-agnostic
+      - npm-registry-hosts
       - terraform
       - devcontainer-changes
       - devcontainer
